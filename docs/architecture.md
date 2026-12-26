@@ -1,0 +1,91 @@
+# Architecture proposal
+
+[Home](../README.md) · [Behavior and exit codes](mvp.md) · [Privacy](../SECURITY.md)
+
+Use **Python 3.11+** for the first macOS and Linux version. The standard library covers the CLI, CSV parsing, local state and unit tests. A small adapter can read structured pytest events without guessing from colored text. Keep pytest optional and use the project's already-installed version. Validate packaging and interpreter selection before any release.
+
+## One path from observation to decision
+
+```text
+  before    explicit scope  →  collect  →  validate  →  save baseline
+                                                            │
+  after     saved scope     →  collect  →  validate         │
+                                               │            │
+                                               └─ compare ──┘
+                                                     │
+                                                 one report
+                                                /          \
+                                           terminal        JSON
+```
+
+| Part | Responsibility | Boundary |
+| --- | --- | --- |
+| CLI | Parse flags, resolve the current directory, authorize execution and set the exit code. | No commands or policy loaded from the repository. |
+| Store | Lock one directory's state, validate its version, save once, read or forget. | Never refresh the baseline during comparison. |
+| Collectors | Produce observations for one file, a table or a test session. | Supply an explicit reason when evidence is incomplete. |
+| Comparator | Join identities, apply the [decision table](mvp.md#a-decision-you-can-inspect) and sort findings. | Pure function of two observations and the frozen scope. No I/O, clocks or model calls. |
+| Renderers | Format the report for a person or a script. | No independent verdict logic. |
+
+## Local state
+
+Give each project a private directory in the user's local application state, outside the project. Derive its opaque name from the canonical working directory. Bind the baseline to that directory's filesystem identity so a replacement checkout at the same path cannot silently inherit it. Run `forget` before moving the project, then capture a fresh baseline.
+
+Save a versioned manifest containing the selected checks, relative paths, compatibility metadata and normalized observations. Create a fresh random comparison key for each baseline. Use [standard HMAC-SHA-256](https://docs.python.org/3/library/hmac.html) for fingerprints with separate labels for file bytes, headers, row keys, rows and test IDs. Encode variable-length fields unambiguously. Keep the key in private local state and out of reports and test processes. This minimizes retained content. Anyone who can read both the key and manifest can check guesses about values.
+
+Use owner-only permissions, an exclusive per-project lock and atomic publication of a validated baseline. Refuse symlinks in state paths. Reject corrupt, oversized, partial or unknown-version state. An interrupted capture must leave no usable partial baseline. A failed comparison leaves the original intact. See [security boundaries](../SECURITY.md).
+
+## Collection rules
+
+### Ordinary files
+
+Limit reads to user-selected relative regular files below the working directory. Reject absolute paths, parent traversal, symlink components and special files. Open relative to a trusted directory handle, checking each component without following links. Stream bytes and check file identity and metadata for changes during the read. Distinguish a confirmed absence from a failed read. A missing input during capture invalidates the baseline.
+
+### Keyed CSV
+
+Use the [standard CSV reader](https://docs.python.org/3/library/csv.html) with strict parsing, comma delimiter, double quotes, UTF-8, preserved embedded newlines and no type inference. Require distinct nonempty headers, an exact key header, rectangular rows and distinct nonempty keys. Reject malformed data and stop at documented size limits. Never silently sample.
+
+1. Save fingerprints of the original headers in order and mark the key column. For each record, keep its key fingerprint, its original logical row number and one fingerprint of the tuple of original field values.
+2. At comparison, match headers by fingerprint. Reorder the current fields to the original projection before fingerprinting. Exclude newly added columns. Missing original non-key headers break the schema rule. Suppress value comparisons that need those headers.
+3. Compare key sets, then row fingerprints for common keys. Report removed, added and changed counts separately. Keep original row locations for removals and current locations for additions or changes. Never infer which added record replaced which removed record.
+
+Each observation costs one pass over the file and memory proportional to the record count. A header-only file is a valid empty table. Missing key headers or duplicate keys make the whole table incomparable.
+
+### Optional pytest adapter
+
+Run a fixed adapter in a fresh subprocess only with explicit `--pytest`. Use an argument vector, a trusted interpreter, no shell or downloads, a timeout and a bounded, dedicated event pipe. Keep the local comparison key in the parent. The child can still access anything available to the same OS user. [pytest loads project plugins](https://docs.pytest.org/en/stable/how-to/writing_plugins.html), so this is a trust decision.
+
+- Observe collection, [setup, call and teardown reports](https://docs.pytest.org/en/stable/reference/reference.html#pytest.hookspec.pytest_runtest_logreport) and session finish. Keep the full [node ID](https://docs.pytest.org/en/stable/reference/customize.html#initialization-determining-rootdir-and-configfile) only long enough to fingerprint it. Record its relative source location for the terminal. Discard logs, tracebacks and parameter text.
+- Normalize each test to ordinary pass, failure/error, skip, expected failure or unexpected pass. A failing teardown overrides a passing call. Treat strict XPASS failures as failures. Reject contradictory, duplicated or missing events. First support serial, full runs without rerun plugins, filters or fail-fast.
+- Require matching root, interpreter and pytest versions, effective pytest settings and adapter version. Fingerprint settings without retaining values. These checks cannot prove identical dependencies or fixtures. Reject collection errors, an empty selection, premature stops or missing final events. Only accept [pytest exits 0 and 1](https://docs.pytest.org/en/stable/reference/exit-codes.html) consistent with the events.
+- Read protected inputs before and after the subprocess. If they change during execution, flag the affected observation as incomplete. Never attribute a write to the agent from timing alone.
+
+## One report, two views
+
+The internal report contains scope, counts, findings, evidence gaps and relative locations. Each finding carries a stable rule name and severity. The terminal shows locations. JSON substitutes per-comparison aliases for paths and test names. Number checks in capture order. Order findings by severity, check order and original location, with new items in current order. Never sort by randomized fingerprints.
+
+An illustrative `after --json` for the two-row replacement in the [MVP](mvp.md#files-and-records) follows.
+
+```json
+{
+  "schema_version": 1,
+  "verdict": "regressed",
+  "exit_code": 1,
+  "checks": [
+    {"id": "csv-1", "kind": "csv", "before_rows": 2, "after_rows": 2}
+  ],
+  "findings": [
+    {"check": "csv-1", "rule": "csv.records", "severity": "broken",
+     "removed": 1, "added": 1, "changed": 0}
+  ],
+  "gaps": []
+}
+```
+
+Each gap identifies a check and a bounded reason code, such as `collection_error`. For a missing baseline, return an empty `checks` array and a report-level gap. Keep ANSI, timestamps, raw values, system error strings and child output out of JSON. Identical normalized inputs must give identical output. Bump the schema version when changing semantics or removing fields.
+
+## Build in reviewable steps
+
+1. **M1 · Test comparison.** Pure in-memory test outcomes, comparability flags, findings and verdict precedence. Exercise synthetic cases with the standard library. No live runner.
+2. **M2 · Data comparison.** Add file and keyed CSV observations, projections and privacy checks. Verify the equal-count replacement and harmless reorder.
+3. **M3 · Local CLI.** Connect the store, file collectors and both renderers. Test interrupted writes, permissions, paths, concurrent use and cleanup. Ship no placeholder flags.
+4. **M4 · Live tests.** Add the opt-in pytest adapter, cross-check the combined demo, test on both target platforms and validate the [release gate](mvp.md#release-gate).
