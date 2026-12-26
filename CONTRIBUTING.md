@@ -17,4 +17,4 @@ Keep private repositories, transcripts, real datasets and raw logs out of public
 3. Update the relevant document with the patch. Label mock output and link primary sources for research claims.
 4. In the pull request, describe what changed, which checks you ran, the actual results and what remains untested. Include plain-text output for terminal changes.
 
-There is no install or test command yet. The first implementation should include the exact local command needed to reproduce its tests without credentials or a network connection.
+There is no install command yet. With Python 3.11 or newer, run the tests from the repository root using `python3 -B -W error -m unittest discover -s tests -v`. They need no credentials, network connection or third-party packages.
