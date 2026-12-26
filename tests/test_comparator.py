@@ -98,6 +98,9 @@ INVALID_TEXT = (
 # Valid opaque text. Some of it looks like a placeholder, which is not ours to guess.
 OPAQUE_TEXT = ("text", "Text", " text", "text ", "te xt", "None", "unknown", "0")
 
+# Text that must never reach a report or an error message.
+RAW_ERROR = "PermissionError: /synthetic/private/orders.csv"
+
 CHECK = "pytest-1"
 ORDERS = "tests/test_orders.py"
 CONFIGURATION = RunConfiguration(
@@ -757,3 +760,89 @@ class VerdictPrecedenceTests(unittest.TestCase):
         for name, report in cases:
             with self.subTest(name):
                 self.assertEqual(combine_reports(report), report)
+
+
+class HandBuiltEvidenceTests(unittest.TestCase):
+    """Evidence built without the comparator cannot claim a better result than it shows."""
+
+    def test_gaps_must_be_a_tuple_of_gaps(self) -> None:
+        gap = Gap(CHECK, GapReason.INTERRUPTED, Side.AFTER)
+        context = compare_tests(CHECK, CLEAN, CLEAN).context
+        cases = (
+            # name, gaps
+            ("an iterator is empty after the first merge", iter([gap])),
+            ("a list can change after the verdict", [gap]),
+            ("no gaps is an empty tuple", None),
+            ("raw text", RAW_ERROR),
+            ("raw text inside a tuple", (gap, RAW_ERROR)),
+        )
+        for name, gaps in cases:
+            with self.subTest(name):
+                with self.assertRaises(TypeError) as raised:
+                    Report(findings=(), context=context, gaps=gaps)  # type: ignore[arg-type]
+                self.assertNotIn(RAW_ERROR, str(raised.exception))
+
+    def test_merging_the_same_reports_again_gives_the_same_result(self) -> None:
+        parts = (
+            compare_tests("check-1", CLEAN, interrupted(CLEAN)),
+            compare_tests("check-2", CLEAN, FAILING),
+        )
+        first = combine_reports(*parts)
+        self.assertEqual(decision(first), INCOMPLETE)
+
+        for attempt in range(3):
+            with self.subTest(attempt=attempt):
+                self.assertEqual(combine_reports(*parts), first)
+                self.assertEqual(combine_reports(first), first)
+
+    def test_a_gap_needs_a_known_reason_and_side(self) -> None:
+        cases = (
+            # name, reason, side
+            ("raw exception text", RAW_ERROR, Side.AFTER),
+            ("an exception", OSError(RAW_ERROR), Side.AFTER),
+            ("a code as plain text", "interrupted", Side.AFTER),
+            ("no reason", None, Side.AFTER),
+            ("raw text as a side", GapReason.INTERRUPTED, RAW_ERROR),
+        )
+        for name, reason, side in cases:
+            with self.subTest(name):
+                with self.assertRaises(TypeError) as raised:
+                    Gap(CHECK, reason, side)  # type: ignore[arg-type]
+                self.assertNotIn(RAW_ERROR, str(raised.exception))
+
+    def test_a_run_only_stops_for_a_reason_its_collector_can_state(self) -> None:
+        stated = (GapReason.COLLECTION_ERROR, GapReason.INTERRUPTED)
+        for reason in stated:
+            with self.subTest(reason=reason):
+                report = compare_tests(CHECK, CLEAN, replace(CLEAN, incomplete_reason=reason))
+                self.assertEqual(report.gaps, (Gap(CHECK, reason, Side.AFTER),))
+
+        inferred = [reason for reason in GapReason if reason not in stated]
+        for reason in (RAW_ERROR, "interrupted", "", False, *inferred):
+            with self.subTest(reason=reason):
+                with self.assertRaises(ValueError) as raised:
+                    replace(CLEAN, incomplete_reason=reason)  # type: ignore[arg-type]
+                self.assertNotIn(RAW_ERROR, str(raised.exception))
+
+    def test_a_test_finding_cannot_be_relabelled(self) -> None:
+        location = SourceLocation(ORDERS, 1)
+        for before, after, severity, rule in TRANSITIONS:
+            entry = Finding(CHECK, rule, severity, "test_a", before, after, location)
+            relabelled = [{"severity": other} for other in Severity if other is not severity]
+            for change in (*relabelled, {"rule": "test.other"}):
+                with self.subTest(before=before, after=after, change=change):
+                    with self.assertRaises(ValueError):
+                        replace(entry, **change)
+
+    def test_a_test_finding_needs_a_real_transition(self) -> None:
+        cases = (
+            # name, before, after, error
+            ("raw text that looks unchanged", "failed", "failed", TypeError),
+            ("raw text in the current run", PASSED, "passed", TypeError),
+            ("absent from both runs", ABSENT, ABSENT, ValueError),
+        )
+        location = SourceLocation(ORDERS, 1)
+        for name, before, after, error in cases:
+            for severity, rule in ((CONTEXT, "test.unchanged"), (REVIEW, "test.missing")):
+                with self.subTest(name, rule=rule), self.assertRaises(error):
+                    Finding(CHECK, rule, severity, "test_a", before, after, location)
