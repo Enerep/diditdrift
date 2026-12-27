@@ -13,7 +13,9 @@ import unittest
 from collections.abc import Callable
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest import mock
 
+from diditdrift import capture
 from diditdrift.capture import Source, capture_file, capture_projection, capture_table
 from diditdrift.comparator import (
     FileChange,
@@ -96,7 +98,8 @@ UNUSABLE_TABLES = (
     ("a blank line at the end", b"id,total\nA,1\n\n", GapReason.MALFORMED_CSV),
     ("an open quote", b'id,total\nA,"1\n', GapReason.MALFORMED_CSV),
     ("text after a closing quote", b'id,total\nA,"1"2\n', GapReason.MALFORMED_CSV),
-    ("a field over the reader's limit", b"id,total\nA," + b"1" * 131073, GapReason.MALFORMED_CSV),
+    # Expected MALFORMED_CSV until limits had reasons of their own.
+    ("a field over the reader's limit", b"id,total\nA," + b"1" * 131073, GapReason.FIELD_TOO_LARGE),
     ("a failed read", UNREADABLE, UNREADABLE),
     ("an unsafe path", GapReason.UNSAFE_PATH, GapReason.UNSAFE_PATH),
     ("a change during the read", GapReason.CHANGED_DURING_READ, GapReason.CHANGED_DURING_READ),
@@ -548,6 +551,69 @@ class KeyedTableTests(unittest.TestCase):
                 self.assertEqual(decision(report), expected_decision)
                 self.assertEqual([finding.rule for finding in report.findings], rules)
                 self.assertEqual([gap.reason for gap in report.gaps], reasons)
+
+
+class TableLimitTests(unittest.TestCase):
+    """A table is compared up to each limit in docs/architecture.md and never cut short after it."""
+
+    def test_the_limits_are_the_documented_ones(self) -> None:
+        self.assertEqual(capture.MAX_RECORDS, 250_000)
+        self.assertEqual(capture.MAX_COLUMNS, 10_000)
+        self.assertEqual(capture.MAX_FIELD_LENGTH, 131_072)
+
+    def test_each_limit_is_exact(self) -> None:
+        two_columns = b"id,total\n"
+        long_field = "\u00e9" * 131_072  # The limit counts characters, not bytes.
+        cases = (
+            # name, table at the limit, table over it, reason
+            (
+                "records",
+                two_columns + b"A,1\nB,2\nC,3\n",
+                two_columns + b"A,1\nB,2\nC,3\nD,4\n",
+                GapReason.TOO_MANY_RECORDS,
+            ),
+            (
+                "records over several lines",
+                two_columns + b'A,"1\n2\n3\n4"\nB,2\nC,3\n',
+                two_columns + b'A,"1\n2\n3\n4"\nB,2\nC,3\nD,4\n',
+                GapReason.TOO_MANY_RECORDS,
+            ),
+            ("columns", b"id,a,b,c\n", b"id,a,b,c,d\n", GapReason.TOO_MANY_COLUMNS),
+            (
+                "a value",
+                f"id,total\nA,{long_field}\n".encode(),
+                f"id,total\nA,{long_field}x\n".encode(),
+                GapReason.FIELD_TOO_LARGE,
+            ),
+            (
+                "a value over several lines",
+                f'id,total\nA,"\n{long_field[1:]}"\n'.encode(),
+                f'id,total\nA,"\n{long_field}"\n'.encode(),
+                GapReason.FIELD_TOO_LARGE,
+            ),
+            (
+                "a header",
+                f"id,{long_field}\n".encode(),
+                f"id,{long_field}x\n".encode(),
+                GapReason.FIELD_TOO_LARGE,
+            ),
+        )
+        with (
+            mock.patch.object(capture, "MAX_RECORDS", 3),
+            mock.patch.object(capture, "MAX_COLUMNS", 4),
+        ):
+            for name, allowed, refused, reason in cases:
+                with self.subTest(name):
+                    self.assertEqual(decision(table_report(allowed, allowed)), STABLE)
+
+                    # The side within its limits stays usable, so only the other one is a gap.
+                    grown = table_report(allowed, refused)
+                    self.assertEqual(decision(grown), INCOMPLETE)
+                    self.assertEqual((grown.findings, grown.context), ((), ()))
+                    self.assertEqual(gaps_of(grown), [(reason, AFTER)])
+
+                    self.assertEqual(decision(table_report(refused, allowed)), INCOMPLETE)
+                    self.assertEqual(decision(table_report(refused, refused)), INCOMPLETE)
 
 
 class ByteOrderMarkTests(unittest.TestCase):
@@ -1137,6 +1203,7 @@ class HandBuiltEvidenceTests(unittest.TestCase):
             UNREADABLE,
             GapReason.UNSAFE_PATH,
             GapReason.CHANGED_DURING_READ,
+            GapReason.FILE_TOO_LARGE,
         )
         baseline = capture_table(ORDERS, "id", SECRET)
         for reason in GapReason:

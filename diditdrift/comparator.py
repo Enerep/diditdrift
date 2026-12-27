@@ -62,11 +62,15 @@ class GapReason(Enum):
     UNREADABLE_INPUT = "unreadable_input"
     UNSAFE_PATH = "unsafe_path"
     CHANGED_DURING_READ = "changed_during_read"
+    FILE_TOO_LARGE = "file_too_large"
     # Detected before reading a file or a table.
     UNVERIFIED_START = "unverified_start"  # The stream may already have lost its first bytes.
     # Detected while capturing a table.
+    TOO_MANY_RECORDS = "too_many_records"
+    TOO_MANY_COLUMNS = "too_many_columns"
+    FIELD_TOO_LARGE = "field_too_large"
     INVALID_TEXT = "invalid_text"
-    MALFORMED_CSV = "malformed_csv"  # Also a field over the size limit of the csv module.
+    MALFORMED_CSV = "malformed_csv"
     BLANK_HEADER = "blank_header"
     DUPLICATE_HEADERS = "duplicate_headers"
     MISSING_KEY_HEADER = "missing_key_header"
@@ -78,6 +82,16 @@ class GapReason(Enum):
     DUPLICATE_TEST_IDS = "duplicate_test_ids"
     INCOMPATIBLE_SETTINGS = "incompatible_settings"
     INCOMPATIBLE_CAPTURES = "incompatible_captures"
+    # Stated by the store. There is no usable baseline, so none of the checks can be compared.
+    MISSING_BASELINE = "missing_baseline"
+    CORRUPT_BASELINE = "corrupt_baseline"
+    UNSUPPORTED_BASELINE = "unsupported_baseline"
+    REPLACED_DIRECTORY = "replaced_directory"
+    BASELINE_IN_USE = "baseline_in_use"
+    UNSAFE_STATE = "unsafe_state"
+    STATE_INSIDE_PROJECT = "state_inside_project"
+    BASELINE_TOO_LARGE = "baseline_too_large"
+    UNAVAILABLE_STATE = "unavailable_state"
 
 
 # A collector can only state these. Every other reason is worked out from the evidence.
@@ -88,6 +102,20 @@ INPUT_REASONS = frozenset(
         GapReason.UNREADABLE_INPUT,
         GapReason.UNSAFE_PATH,
         GapReason.CHANGED_DURING_READ,
+        GapReason.FILE_TOO_LARGE,
+    }
+)
+STATE_REASONS = frozenset(
+    {
+        GapReason.MISSING_BASELINE,
+        GapReason.CORRUPT_BASELINE,
+        GapReason.UNSUPPORTED_BASELINE,
+        GapReason.REPLACED_DIRECTORY,
+        GapReason.BASELINE_IN_USE,
+        GapReason.UNSAFE_STATE,
+        GapReason.STATE_INSIDE_PROJECT,
+        GapReason.BASELINE_TOO_LARGE,
+        GapReason.UNAVAILABLE_STATE,
     }
 )
 

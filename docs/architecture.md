@@ -34,6 +34,11 @@ Save a versioned manifest containing the selected checks, relative paths, compat
 
 Use owner-only permissions, an exclusive per-project lock and atomic publication of a validated baseline. Refuse symlinks in state paths. Reject corrupt, oversized, partial or unknown-version state. An interrupted capture must leave no usable partial baseline. A failed comparison leaves the original intact. See [security boundaries](../SECURITY.md).
 
+- **Place.** `~/Library/Application Support/diditdrift` on macOS and `~/.local/state/diditdrift` on Linux. An absolute `XDG_STATE_HOME` replaces the parent directory on both. Links are only accepted on the way to this parent. Refuse a project that contains the state, such as a home directory.
+- **Identity.** The inode number and the creation time of the working directory. A replacement can get the same number but is created later. The device number is left out, because it can change when a disk is mounted again. Where a file system keeps no creation time, only the number is compared.
+- **Format.** One file of up to 64 MiB holds the whole baseline and its key. Its first line states the format version and a checksum against accidental damage. The rest is JSON in a single accepted form.
+- **Lock.** A second command for the same project fails at once instead of waiting. A crash releases the lock. Without a baseline, the project's directory is removed again.
+
 ## Collection rules
 
 Read every file and table from its first byte. The rest of a partly read stream can look complete. If a stream cannot show that it is at its start, as with a pipe, leave it unread and report `unverified_start`.
@@ -42,9 +47,13 @@ Read every file and table from its first byte. The rest of a partly read stream 
 
 Limit reads to user-selected relative regular files below the working directory. Reject absolute paths, parent traversal, symlink components and special files. Open relative to a trusted directory handle, checking each component without following links. Stream bytes and check file identity and metadata for changes during the read. Distinguish a confirmed absence from a failed read. A missing input during capture invalidates the baseline.
 
+The size of a kept file is not limited. A read ends at the size that the file had at its start, so one that keeps growing is incomplete instead of endless.
+
 ### Keyed CSV
 
 Use the [standard CSV reader](https://docs.python.org/3/library/csv.html) with strict parsing, comma delimiter, double quotes, UTF-8, preserved embedded newlines and no type inference. Require distinct nonempty headers, an exact key header, rectangular rows and distinct nonempty keys. Reject malformed data and stop at documented size limits. Never silently sample.
+
+A table may have up to 100 MiB, 250,000 records, 10,000 columns and 131,072 characters in one field, which is the limit of the CSV reader. At these limits a capture takes seconds and a few hundred megabytes of memory. Beyond any of them the table is incomplete, with a reason of its own.
 
 Ignore one leading UTF-8 byte order mark, because equivalent exports may differ in it. Any other U+FEFF stays part of the text. Ordinary files still compare every byte, including a mark.
 
