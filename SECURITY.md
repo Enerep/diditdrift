@@ -1,22 +1,26 @@
 # Security and privacy
 
-This project is at the design stage. There is no supported release yet. The following boundaries are requirements for the [proposed CLI](docs/mvp.md).
+There is no supported release yet. v0.1.0 is a candidate, and this is how it treats your data.
 
 ## What stays on the machine
 
-| Surface | Intended contents |
+| Surface | Contents |
 | --- | --- |
-| Local baseline | Selected paths, relative test locations, version metadata, outcomes, row positions, keyed fingerprints and a per-baseline comparison key |
+| Local baseline | Selected paths, relative test locations, version metadata, outcomes, row positions, keyed fingerprints, a per-baseline comparison key, and the inode number and creation time of the project directory |
 | Terminal | Relative paths, locations, counts, reasons and suggested next steps |
 | JSON | Check aliases, counts, transitions, rule names, reason codes and the verdict |
 
-No agent transcript, source copy, raw data row, full test ID, test log, environment dump or credentials should be retained by diditdrift. No telemetry, background uploads, update checks or AI service calls. A private baseline can still reveal sensitive filenames, project structure or guessed values. Do not attach it to an issue.
+diditdrift retains no agent transcript, source copy, raw data row, column name, full test ID, pytest setting, test log, environment dump or credentials. It has no telemetry, background uploads, update checks or AI service calls. A private baseline can still reveal sensitive filenames, project structure or guessed values. Do not attach it to an issue.
 
-The baseline lives outside the project until you run `diditdrift forget` from the same directory. Forgetting removes local state for that project. Backups, shell history and redirected terminal output may persist. Do not put sensitive values in command arguments.
+The baseline lives [outside the project](docs/architecture.md#local-state) with owner-only permissions until you run `diditdrift forget` from the same directory. Forgetting removes local state for that project. Backups, shell history and redirected terminal output may persist. Do not put sensitive values in command arguments.
 
 ## What requires trust
 
-File and CSV checks read only explicitly selected inputs. **`--pytest` runs code with your permissions**, including [plugins and project configuration](https://docs.pytest.org/en/stable/how-to/writing_plugins.html). Use it only with a trusted checkout and interpreter. Tests can access credentials, modify files, reach external services or incur charges. Review agent changes before allowing execution again.
+File and CSV checks read only explicitly selected inputs and run nothing from the project. **`--pytest` runs code with your permissions**, including [plugins and project configuration](https://docs.pytest.org/en/stable/how-to/writing_plugins.html). Use it only with a trusted checkout and interpreter. Tests can access credentials, modify files, reach external services or incur charges. Review agent changes before allowing execution again.
+
+The tests run with the Python that runs diditdrift. If that is a virtual environment inside the checkout, you trust that as well. diditdrift does not hand them the comparison key and discards their output. When a session ends, all of its processes are ended, unless one has detached itself.
+
+Python itself can load project files even without `--pytest`. That happens if a `PYTHONPATH` leads into the project, also through an empty entry such as the one at the end of `/other/path:`. It happens with `python -m diditdrift`, too, in a project that has a folder called `diditdrift`. Use the installed `diditdrift` command without such a path.
 
 An agent running as the same user could rewrite local state, forge test events or change files between reads. The tool cannot contain such an agent, recover lost files or prove authorship. Keep independent backups and use an isolated environment for untrusted work.
 

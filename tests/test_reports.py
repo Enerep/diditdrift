@@ -38,6 +38,7 @@ from diditdrift.terminal import (
     render_saved,
     render_usage_error,
 )
+from support import REPOSITORY
 
 SECRET = b"synthetic comparison secret 0001"
 CONFIGURATION = RunConfiguration("root", "3.14", "9.0", "settings", "1")
@@ -55,7 +56,7 @@ XPASSED = Outcome.XPASSED
 
 COLOR_CODE = re.compile(r"\x1b\[[0-9;]*m")
 
-# The combined demo in README.md. Only its last line is more general there: "source orders".
+# The combined demo, which README.md shows as well.
 DEMO = """
   REGRESSED                          1 broken  \u00b7  1 to review
 
@@ -638,6 +639,34 @@ class TerminalTests(unittest.TestCase):
                         self.assertIn("".join(expected.split()), "".join(text.split()))
                         self.assertTrue(text.replace("\n", "").isprintable())
                         self.assertTrue(style.unicode or page.isascii())
+
+
+class DocumentationTests(unittest.TestCase):
+    """The examples in the docs are real output, so they have to change together."""
+
+    maxDiff = None
+
+    def assert_shown(self, page: str, example: str) -> None:
+        text = (REPOSITORY / page).read_text(encoding="utf-8")
+        blocks = re.findall(r"^```\w+\n(.*?)^```$", text, re.MULTILINE | re.DOTALL)
+        self.assertIn(example, blocks)
+
+    def test_the_readme_tells_the_story_of_the_demo(self) -> None:
+        tests, table = demo().checks
+        baseline = Baseline(SECRET, (SavedInput(table.path, table.before),), tests.before)
+        self.assert_shown(
+            "README.md",
+            "$ diditdrift before --pytest --csv data/orders.csv --key id\n"
+            f"{render_saved(baseline, RICH)}\n$ diditdrift after --pytest\n{DEMO}",
+        )
+
+    def test_the_readme_shows_the_json_of_a_changed_file(self) -> None:
+        changed = compare((pricing(), pricing(b"tax: 6\n"), "config/pricing.json"))
+        self.assert_shown("README.md", render_json(changed))
+
+    def test_the_contract_shows_an_incomplete_comparison(self) -> None:
+        page = render_comparison(every_kind_of_comparison()["incomplete and broken"], RICH)
+        self.assert_shown("docs/mvp.md", page.removeprefix("\n"))
 
 
 class JsonTests(unittest.TestCase):

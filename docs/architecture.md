@@ -1,8 +1,8 @@
-# Architecture proposal
+# Architecture
 
 [Home](../README.md) · [Behavior and exit codes](mvp.md) · [Privacy](../SECURITY.md)
 
-Use **Python 3.11+** for the first macOS and Linux version. The standard library covers the CLI, CSV parsing, local state and unit tests. A small adapter can read structured pytest events without guessing from colored text. Keep pytest optional and use the project's already-installed version. Validate packaging and interpreter selection before any release.
+Use **Python 3.11+** for the first macOS and Linux version. The standard library covers the CLI, CSV parsing, local state and unit tests. A small adapter can read structured pytest events without guessing from colored text. Keep pytest optional and use the project's already-installed version. The package has no other dependency. It adds one command, and `python -m diditdrift` does the same.
 
 ## One path from observation to decision
 
@@ -78,7 +78,7 @@ These choices fill in the rest.
 - **Scope.** What the project selects, such as `testpaths` or a path in `addopts`, is its full suite. A further filter (`-k`, `-m`, `--deselect`, `--lf`, `--sw`) or a hook that drops a collected test gives `filtered_run`, even if no test happens to be left out yet. `-x` has no effect. A plugin that skips whole files without collecting them cannot be noticed, so check the number of tests in a new baseline.
 - **Repeats and workers.** Active pytest-xdist workers and anything that could run a failed test again give `unsupported_run`, already for a baseline whose tests all pass. After an edit it would be too late to choose another setup. `PYTEST_ADDOPTS` can turn them off, for instance with `-n0`, `--reruns 0` or `-p no:flaky`. Use the same value for both commands.
 - **Settings.** Every value in pytest's configuration and the variables `PYTEST_ADDOPTS`, `PYTEST_PLUGINS` and `PYTEST_DISABLE_PLUGIN_AUTOLOAD` must match. This also refuses harmless differences, such as one more registered marker.
-- **Outcomes.** The heaviest result of any phase or subtest describes a test, in the order pass, unexpected pass, skip, expected failure, failure. An exit code that contradicts the outcomes, as from a coverage threshold, gives `conflicting_results`.
+- **Outcomes.** The heaviest result of any phase or subtest describes a test, in the order pass, unexpected pass, skip, expected failure, failure. An exit code that contradicts the outcomes, as from a coverage threshold, gives `conflicting_results`. With pytest-cov, `--no-cov` in `PYTEST_ADDOPTS` turns that threshold off.
 - **Limits.** A session may take 30 minutes and have 250,000 tests, and one event may have 64 KiB. Beyond any of them the run is incomplete.
 - **Cleanup.** When a session ends for any reason, every process in its group is killed. If it is still running, it gets an interrupt first and up to 5 seconds for its fixtures. A process that has detached itself can survive.
 
@@ -86,7 +86,7 @@ These choices fill in the rest.
 
 The internal report contains scope, counts, findings, evidence gaps and relative locations. Each finding carries a stable rule name and severity. The terminal shows locations. JSON substitutes per-comparison aliases for paths and test names. Number checks in capture order. Order findings by severity, check order and original location, with new items in current order. Never sort by randomized fingerprints.
 
-An illustrative `after --json` for the two-row replacement in the [MVP](mvp.md#files-and-records) follows.
+This is `after --json` for the two-row replacement in the [MVP](mvp.md#files-and-records), on fewer lines than the real output.
 
 ```json
 {
@@ -104,11 +104,29 @@ An illustrative `after --json` for the two-row replacement in the [MVP](mvp.md#f
 }
 ```
 
-Each gap identifies a check and a bounded reason code, such as `collection_error`. For a missing baseline, return an empty `checks` array and a report-level gap. Keep ANSI, timestamps, raw values, system error strings and child output out of JSON. Identical normalized inputs must give identical output. Bump the schema version when changing semantics or removing fields.
+| Field | Content |
+| --- | --- |
+| `verdict`, `exit_code` | The decision in the [MVP](mvp.md#a-decision-you-can-inspect), in lowercase, and its code. |
+| `checks` | One entry per selected check, with an alias and its kind. Tests add `before_tests` and `after_tests`, which count every outcome. Tables add `before_rows` and `after_rows`. The second one is null without a usable observation. |
+| `findings` | Everything broken or to review, with its check, rule and severity. A test has an alias such as `test-1` and its outcome `before` and `after`, or null where it is absent. A table counts `removed`, `added` and `changed` records. If original columns are gone, it adds `missing_columns`, and `changed` is null because those values are unknown. |
+| `gaps` | What could not be compared, with its check, the `side` of the unusable observation and the reason. Check and side are null if this concerns the whole comparison. |
+
+| Kind | Rules |
+| --- | --- |
+| `pytest` | `test.regressed`, `test.missing`, `test.outcome_changed`, `test.failing_without_previous_pass`, `test.failure_status_changed`, `test.added_non_pass` |
+| `file` | `file.changed`, `file.missing` |
+| `csv` | `csv.records`, `csv.schema`, `csv.missing` |
+
+Results that need no attention, such as an old failure, only show in the counts. Reasons are bounded codes such as `collection_error`, all listed in [`GapReason`](../diditdrift/comparator.py). For a missing baseline or a usage error, return an empty `checks` array and a report-level gap. Keep ANSI, timestamps, raw values, system error strings and child output out of JSON. Identical normalized inputs must give identical output. Bump the schema version when changing semantics or removing fields.
+
+The exit code survives a reader that closes the pipe early, as `head` does. If the report cannot be written at all, for instance to a full disk, the exit code is 2. After an unexpected error the comparison is incomplete, and stderr names the type of the error and a line of diditdrift but never its message.
 
 ## Build in reviewable steps
+
+All of these steps are implemented. The [release gate](mvp.md#release-gate) still waits for Linux.
 
 1. **M1 · Test comparison.** Pure in-memory test outcomes, comparability flags, findings and verdict precedence. Exercise synthetic cases with the standard library. No live runner.
 2. **M2 · Data comparison.** Add file and keyed CSV observations, projections and privacy checks. Verify the equal-count replacement and harmless reorder.
 3. **M3 · Local CLI.** Connect the store, file collectors and both renderers. Test interrupted writes, permissions, paths, concurrent use and cleanup. Ship no placeholder flags.
 4. **M4 · Live tests.** Add the opt-in pytest adapter, cross-check the combined demo, test on both target platforms and validate the [release gate](mvp.md#release-gate).
+5. **M5 · Release candidate.** Package the command, use the wheel in clean environments with and without pytest, and run every check on both platforms.

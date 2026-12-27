@@ -626,7 +626,7 @@ class OrderingTests(unittest.TestCase):
 
 
 class VerdictPrecedenceTests(unittest.TestCase):
-    """Separate test checks stand in for the file and CSV checks that arrive in M2."""
+    """Separate test checks stand in for other kinds, which test_data.py combines for real."""
 
     def test_one_comparison_keeps_every_kind_of_result(self) -> None:
         before = run_of(

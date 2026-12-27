@@ -1,6 +1,6 @@
 # Contributing to diditdrift
 
-We're designing the first release. Start with the [demo](README.md#the-green-run-that-lost-an-order) and the [comparison rules](docs/mvp.md). Good contributions at this stage make a rule clearer, expose a false alarm or show a failure that the design would miss.
+The first release is a candidate now. Start with the [demo](README.md#the-green-run-that-lost-an-order) and the [comparison rules](docs/mvp.md). Good contributions at this stage make a rule clearer, expose a false alarm or show a failure that the comparison misses.
 
 ## Bring a pair of examples
 
@@ -17,4 +17,26 @@ Keep private repositories, transcripts, real datasets and raw logs out of public
 3. Update the relevant document with the patch. Label mock output and link primary sources for research claims.
 4. In the pull request, describe what changed, which checks you ran, the actual results and what remains untested. Include plain-text output for terminal changes.
 
-There is no install command yet. With Python 3.11 or newer, run the tests from the repository root using `python3 -B -W error -m unittest discover -s tests -v`. They need no credentials, network connection or third-party packages.
+## Run the checks
+
+Use Python 3.11 or newer from the repository root. The regular tests need no credentials, network connection or third-party packages.
+
+```bash
+python3 -B -W error -m unittest discover -s tests -v
+```
+
+Without pytest, this skips the real test sessions. Run it again from an environment that has pytest. The two plugins only matter for the tests about parallel runs and reruns.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install pytest pytest-xdist pytest-rerunfailures
+.venv/bin/python -B -W error -m unittest discover -s tests -v
+```
+
+Before a release, build the wheel and use it in clean temporary environments. pip fetches setuptools and pytest for that.
+
+```bash
+python3 -B -W error -m unittest discover -s tests -p check_wheel.py -v
+```
+
+A [workflow](.github/workflows/checks.yml) is set up to run all of this on macOS and Linux with Python 3.11 to 3.15. It has not run yet. Report the platforms and versions that you have really tried.
