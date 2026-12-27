@@ -8,6 +8,7 @@ go into temporary environments. Run it from the repository root before a release
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -125,3 +126,26 @@ class WheelTests(unittest.TestCase):
         self.assertIn("STABLE", self.run_installed(programs, "after", "--pytest", code=0))
         self.run_installed(programs, "forget", code=0)
         self.assertEqual(self.box.files(), {"diditdrift"})
+
+    def test_checkout_demo_matches_the_walkthrough(self) -> None:
+        programs = self.create_environment("checkout-demo")
+        self.run_pip(programs, "install", self.wheel, "pytest")
+        result = subprocess.run(
+            [programs / "python", "-I", REPOSITORY / "examples" / "checkout-demo.py"],
+            cwd=self.box.project,
+            env={**os.environ, "HOME": str(self.box.other)},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(list(self.box.project.iterdir()), [])
+        self.assertEqual(self.box.files(), set())
+
+        guide = (REPOSITORY / "docs" / "examples.md").read_text(encoding="utf-8")
+        excerpts = re.findall(r"^```text\n(.*?)^```$", guide, re.MULTILINE | re.DOTALL)
+        self.assertTrue(excerpts)
+        for excerpt in excerpts:
+            self.assertIn(excerpt, result.stdout)
