@@ -310,7 +310,6 @@ class SessionTests(LiveTestCase):
         self.assertNotEqual(alone.root, below.root)
         self.assertEqual(alone.settings_fingerprint, below.settings_fingerprint)
 
-
     def test_a_test_that_hangs_is_ended_after_its_fixtures(self) -> None:
         hanging = """
 import pathlib, time

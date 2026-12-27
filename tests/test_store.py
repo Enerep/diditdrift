@@ -164,9 +164,7 @@ class SavedBaselineTests(StoreTestCase):
                 os.umask(original)
 
             modes = {path.name: path.stat().st_mode & 0o777 for path in box.shared.rglob("*")}
-            self.assertEqual(
-                modes, {box.own().name: 0o700, "baseline": 0o600, "lock": 0o600}
-            )
+            self.assertEqual(modes, {box.own().name: 0o700, "baseline": 0o600, "lock": 0o600})
             self.assertEqual(box.shared.stat().st_mode & 0o777, 0o700)
 
     def test_state_lives_outside_the_project_under_an_opaque_name(self) -> None:
@@ -710,9 +708,12 @@ class UnsafeStateTests(StoreTestCase):
 
                 with self.assert_refused(GapReason.UNSAFE_STATE):
                     load(box.project)
-                with self.assertRaises((StateError, ValueError)):
+                exists = name == "the baseline"
+                with self.assert_refused(
+                    GapReason.EXISTING_BASELINE if exists else GapReason.UNSAFE_STATE
+                ):
                     save(box.project)
-                if name == "the baseline":
+                if exists:
                     self.assertTrue(forget(box.project))  # Removes the link itself.
                 else:
                     with self.assert_refused(GapReason.UNSAFE_STATE):

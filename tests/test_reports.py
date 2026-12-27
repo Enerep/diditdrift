@@ -554,7 +554,7 @@ class TerminalTests(unittest.TestCase):
         others = [("a:1", SKIPPED), ("a:2", XFAILED), ("a:3", XPASSED)]
         cases = (
             (
-                # From README.md, with the two lines that it leaves out there.
+                # From README.md.
                 render_saved(Baseline(SECRET, (table,), suite(*passing)), RICH),
                 "  Saved    24 passing tests  \u00b7  120 rows\n"
                 "  Scope    all tests  \u00b7  data/orders.csv\n"
