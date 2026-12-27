@@ -22,8 +22,9 @@ LIVE_SETTINGS = {
     "PYTEST_ADDOPTS": "",
     "PYTEST_PLUGINS": "",
     "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-    # A file can change twice within a second, which bytecode from the first time would hide.
-    "PYTHONDONTWRITEBYTECODE": "1",
+    # Python keeps bytecode where it usually does. An outdated one has to be noticed, not avoided.
+    "PYTHONDONTWRITEBYTECODE": "",
+    "PYTHONPYCACHEPREFIX": "",
 }
 
 

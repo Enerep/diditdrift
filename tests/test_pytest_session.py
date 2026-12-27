@@ -13,6 +13,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from collections.abc import Iterator
@@ -369,6 +370,35 @@ finally:
                 self.assert_unusable(run_suite(project, SECRET), GapReason.TIMED_OUT)
             self.assertTrue((box.project / "cleaned").exists())
 
+    def test_the_bytecode_of_a_session_is_private_and_goes_with_it(self) -> None:
+        code = """
+place = os.environ["PYTHONPYCACHEPREFIX"]
+os.makedirs(os.path.join(place, "some", "package"))
+open(os.path.join(place, "some", "package", "module.pyc"), "w").close()
+with open("place", "w") as file:
+    print(os.path.dirname(place), oct(os.stat(place).st_mode & 0o777), file=file)
+"""
+        for name, ending, reason in (
+            ("a whole session", "", None),
+            ("a crash", "os.kill(os.getpid(), signal.SIGKILL)", GapReason.PYTEST_ERROR),
+            ("a test that hangs", HANG, GapReason.TIMED_OUT),
+        ):
+            with self.subTest(name), sandbox() as box, stand_in(box, whole(GOOD), code + ending):
+                chosen = box.home.parent / "chosen"
+                with (
+                    open_project(str(box.project)) as project,
+                    mock.patch.object(tempfile, "tempdir", str(box.other)),
+                    mock.patch.object(pytest_session, "time", Clock(box)),
+                    mock.patch.object(pytest_session, "_GRACE_PERIOD", 0.2),
+                    mock.patch.dict(os.environ, PYTHONPYCACHEPREFIX=str(chosen)),
+                ):
+                    self.assertIs(run_suite(project, SECRET).incomplete_reason, reason)
+                    self.assertEqual(os.environ["PYTHONPYCACHEPREFIX"], str(chosen))
+                seen = (box.project / "place").read_text().rstrip("\n").rsplit(" ", 1)
+                self.assertEqual(seen, [str(box.other), "0o700"])
+                self.assertEqual(os.listdir(box.other), [])
+                self.assertFalse(chosen.exists())
+
     def test_a_process_left_behind_neither_blocks_nor_survives(self) -> None:
         # A fork keeps the pipe open, so the end of the session is not the end of the pipe.
         code = """
@@ -403,7 +433,11 @@ with open("ready", "w") as file:
                     process = subprocess.Popen(
                         [*command, "before", "--pytest"],
                         cwd=box.project,
-                        env={**os.environ, "PYTHONPATH": str(REPOSITORY)},
+                        env={
+                            **os.environ,
+                            "PYTHONPATH": str(REPOSITORY),
+                            "TMPDIR": str(box.other),
+                        },
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         text=True,
@@ -419,6 +453,7 @@ with open("ready", "w") as file:
                     self.assertIn("NOT SAVED  stopped before the end\n", errors)
                     self.assert_gone(processes)
                     self.assertEqual(box.files(), {"diditdrift"})
+                    self.assertEqual(os.listdir(box.other), [], "no bytecode is left")
 
     def test_signals_are_handled_as_before_afterwards(self) -> None:
         for handler in (signal.SIG_DFL, signal.SIG_IGN):
@@ -469,6 +504,8 @@ with open("seen", "w") as file:
         observe(whole(GOOD))
         observe([START, ("refused", "filtered_run")])
         with mock.patch.object(sys, "executable", "/nonexistent/python"):
+            self.assert_unusable(observe([START]), GapReason.PYTEST_ERROR)
+        with mock.patch.object(pytest_session, "TemporaryDirectory", side_effect=OSError):
             self.assert_unusable(observe([START]), GapReason.PYTEST_ERROR)
         self.assertEqual(count(), original)
 

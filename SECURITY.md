@@ -18,7 +18,7 @@ The baseline lives [outside the project](docs/architecture.md#local-state) with 
 
 File and CSV checks read only explicitly selected inputs and run nothing from the project. **`--pytest` runs code with your permissions**, including [plugins and project configuration](https://docs.pytest.org/en/stable/how-to/writing_plugins.html). Use it only with a trusted checkout and interpreter. Tests can access credentials, modify files, reach external services or incur charges. Review agent changes before allowing execution again.
 
-The tests run with the Python that runs diditdrift. If that is a virtual environment inside the checkout, you trust that as well. diditdrift does not hand them the comparison key and discards their output. When a session ends, all of its processes are ended, unless one has detached itself.
+The tests run with the Python that runs diditdrift. If that is a virtual environment inside the checkout, you trust that as well. diditdrift does not hand them the comparison key and discards their output. When a session ends, all of its processes are ended, unless one has detached itself. Python keeps the compiled code of a session in an owner-only temporary folder, which is removed at the end. It can stay behind if diditdrift itself is killed, or come back if a detached process still writes there.
 
 Python itself can load project files even without `--pytest`. That happens if a `PYTHONPATH` leads into the project, also through an empty entry such as the one at the end of `/other/path:`. It happens with `python -m diditdrift`, too, in a project that has a folder called `diditdrift`. Use the installed `diditdrift` command without such a path.
 

@@ -75,6 +75,7 @@ Run a fixed adapter in a fresh subprocess only with explicit `--pytest`. Use an 
 These choices fill in the rest.
 
 - **Interpreter.** The Python that runs diditdrift also runs the tests, so install diditdrift in their environment. A session behaves like `python -m pytest` in the working directory. It loads pytest itself before anything from the project, and it has no terminal and no standard input.
+- **Bytecode.** Python trusts a [cached `.pyc` file](https://docs.python.org/3/reference/import.html#cached-bytecode-invalidation) while the size and the whole second of its source still match, and some kinds it never checks. An edit can keep both. So each session gets an empty, owner-only cache folder through `PYTHONPYCACHEPREFIX`, in place of any that you have set. It also covers the test files that pytest rewrites and every Python that a test starts with the same environment. Existing cache files are neither read nor changed. In return, a session compiles everything it imports, including pytest and the standard library. That took 0.3 to 0.7 seconds in a measurement on one Mac. A test that expects `__pycache__` next to its source fails.
 - **Scope.** What the project selects, such as `testpaths` or a path in `addopts`, is its full suite. A further filter (`-k`, `-m`, `--deselect`, `--lf`, `--sw`) or a hook that drops a collected test gives `filtered_run`, even if no test happens to be left out yet. `-x` has no effect. A plugin that skips whole files without collecting them cannot be noticed, so check the number of tests in a new baseline.
 - **Repeats and workers.** Active pytest-xdist workers and anything that could run a failed test again give `unsupported_run`, already for a baseline whose tests all pass. After an edit it would be too late to choose another setup. `PYTEST_ADDOPTS` can turn them off, for instance with `-n0`, `--reruns 0` or `-p no:flaky`. Use the same value for both commands.
 - **Settings.** Every value in pytest's configuration and the variables `PYTEST_ADDOPTS`, `PYTEST_PLUGINS` and `PYTEST_DISABLE_PLUGIN_AUTOLOAD` must match. This also refuses harmless differences, such as one more registered marker.
@@ -123,7 +124,7 @@ The exit code survives a reader that closes the pipe early, as `head` does. If t
 
 ## Build in reviewable steps
 
-All of these steps are implemented. The [release gate](mvp.md#release-gate) still waits for Linux.
+All five steps are implemented. The [release gate](mvp.md#release-gate) lists the checks and the platforms they passed on.
 
 1. **M1 · Test comparison.** Pure in-memory test outcomes, comparability flags, findings and verdict precedence. Exercise synthetic cases with the standard library. No live runner.
 2. **M2 · Data comparison.** Add file and keyed CSV observations, projections and privacy checks. Verify the equal-count replacement and harmless reorder.

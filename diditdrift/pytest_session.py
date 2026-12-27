@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
+from tempfile import TemporaryDirectory
 
 from diditdrift.capture import fingerprint
 from diditdrift.comparator import (
@@ -27,7 +28,7 @@ from diditdrift.comparator import (
 )
 from diditdrift.files import Project, normalize_path
 
-ADAPTER_VERSION = "1"  # Changes when the same session would be recorded in another way.
+ADAPTER_VERSION = "2"  # Changes when the same session would be recorded in another way.
 MAX_TESTS = 250_000
 TIME_LIMIT = 30 * 60  # Seconds for one whole session.
 
@@ -166,10 +167,18 @@ def _follow(project: Project, session: _Session) -> int:
         channel, child_end = os.pipe()
         cleanup.callback(os.close, channel)
         try:
+            # Python trusts cached bytecode while the size and the whole second of its source match,
+            # which an edit can keep. So each session starts without any and compiles what is there
+            # now. Its own bytecode is removed after its processes have ended.
+            bytecode = cleanup.enter_context(
+                TemporaryDirectory(prefix="diditdrift-", ignore_cleanup_errors=True)
+            )
             process = subprocess.Popen(
                 # Without -P, Python would search for modules next to the adapter first.
                 [sys.executable, "-P", _ADAPTER, str(child_end)],
                 cwd=project.path,
+                # Unlike an option, this also reaches every Python that a test starts.
+                env={**os.environ, "PYTHONPYCACHEPREFIX": bytecode},
                 pass_fds=(child_end,),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

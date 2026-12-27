@@ -96,7 +96,9 @@ Use restrained color only on a capable terminal. Keep every status in words. Hon
 
 Require every [fixture family](benchmark.md#first-test-the-detector) to pass locally on macOS and Linux. Include the combined demo, a no-change control, incomplete plus broken checks, a second comparison against the same baseline, private-state cleanup and output tests at narrow widths. Record failure modes before making accuracy claims.
 
-**Status on 27 December 2026.** On macOS, all of this passes with pytest 7.4 on Python 3.11, pytest 8.4 on Python 3.13 and pytest 9.2 on Python 3.14. The gate is still open, because nothing has run on Linux yet. A [workflow for both platforms](../.github/workflows/checks.yml) is ready but has not run either.
+**Local results on 27 December 2026.** All 254 tests passed with pytest 9.2.0 on macOS (Python 3.14.5) and in an ARM64 Linux container (Python 3.14.11). Without pytest, 232 tests passed and 22 were skipped on each platform. All three [wheel checks](../tests/check_wheel.py) passed on both.
+
+The fixture families and bytecode checks also passed on macOS with pytest 7.4.4 on Python 3.11.15 and pytest 8.4.2 on Python 3.13.11. The [GitHub Actions workflow](../.github/workflows/checks.yml) for Python 3.11 through 3.15 had yet to run.
 
 ### Known failure modes
 
@@ -107,6 +109,7 @@ Something real can go unnoticed.
 - A test that asserts less than before keeps its ID and still passes. Freeze its file with `--keep`.
 - Each side is a single run, so a flaky test can hide a regression or look like one.
 - A pytest plugin can leave out whole files without a trace. Check the number of tests in a new baseline.
+- A test that starts another Python without the environment of its session, as with `-E`, `-I` or an empty `env`, can still run outdated bytecode there.
 - The comparison ends with its last read. It says nothing about later edits.
 - File systems such as HFS+ and FAT only keep times to a second or two. An edit of the same size while a file is being read can go unnoticed there.
 

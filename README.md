@@ -7,7 +7,7 @@ diditdrift is a local CLI that checks what changed during a coding agent's work.
 **Release candidate** · [MVP](docs/mvp.md) · [Architecture](docs/architecture.md) · [Research](docs/research.md) · [Benchmark plan](docs/benchmark.md) · [MIT](LICENSE)
 
 > [!NOTE]
-> This is the candidate for v0.1.0. There is no published package yet, so [install it from a checkout](#install-it-from-a-checkout). So far it has only been tested on macOS. Linux is the other target, but its checks have not run yet.
+> The v0.1.0 release candidate passed the [local checks](docs/mvp.md#release-gate) on macOS and in a Linux container. Until the first package is published, [install it from a checkout](#install-it-from-a-checkout).
 
 ## The green run that lost an order
 
@@ -62,6 +62,8 @@ diditdrift --version
 
 Tests run with the same Python as diditdrift, so it belongs in their environment. It has been tried with pytest 7.4, 8.4 and 9.2. Files and tables need no pytest and work from any environment. pip fetches setuptools to build the package. diditdrift itself has no dependencies and makes no network connection.
 
+**Upgrading from an earlier checkout?** A pytest baseline saved before the bytecode fix gives `INCOMPLETE` even with the same settings. Preserve your edits and return to the original project state before running `diditdrift forget` and repeating your original `before` command. Baselines without pytest still work.
+
 ## Everyday use
 
 Run every command from the same project directory.
@@ -108,7 +110,7 @@ The [report contract](docs/architecture.md#one-report-two-views) describes every
 
 The baseline is outside of your project, in `~/Library/Application Support/diditdrift` on macOS or `~/.local/state/diditdrift` on Linux. Only your user account can read it. It holds paths, positions and keyed fingerprints [but no content](SECURITY.md#what-stays-on-the-machine). `forget` removes it together with its key. Do that before you move or delete a project. Otherwise its baseline stays until you delete that folder yourself, which forgets every project.
 
-With `--pytest`, your tests leave their usual traces in the project, such as `.pytest_cache`.
+With `--pytest`, your tests leave their usual traces in the project, such as `.pytest_cache`. Python's bytecode is the exception. Each session compiles the current source again, in a private temporary folder that is removed at the end. Your own cache files stay as they are. This makes a session start a little later, about half a second in a measurement with pytest alone and more with every package that your tests import.
 
 ## Limits
 

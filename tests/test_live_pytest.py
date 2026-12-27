@@ -9,10 +9,13 @@ plugins need these as well. Run them with the rest of the suite from the reposit
 import json
 import os
 import signal
+import subprocess
+import sys
 import unittest
 from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib.util import find_spec
+from pathlib import Path
 from unittest import mock
 
 from diditdrift import pytest_session
@@ -24,6 +27,7 @@ from support import LIVE_SETTINGS, Clock, Sandbox, call, sandbox
 SECRET = b"synthetic comparison secret 0001"
 PASS = "def test_a(): pass\n"
 FAIL = "def test_a(): assert 0\n"
+NO_TESTS = dict.fromkeys(("passed", "failed", "skipped", "xfailed", "xpassed"), 0)
 
 # One test for each way to end. The expected outcome is next to it.
 KINDS = """
@@ -362,6 +366,153 @@ def test_a():
             )
             self.assertEqual(document["checks"][0]["after_tests"]["passed"], 1)
             self.assertEqual(call(box.project, "after", "--pytest")[0], 0)
+
+
+# The value of tax.py decides about the test. Each edit of it keeps the size of the file.
+TAX = {
+    "tax.py": "rate = 1\n",
+    "test_tax.py": "from tax import rate\ndef test_tax(): assert rate == 1\n",
+}
+TAX_IN_ANOTHER_PYTHON = {
+    "tax.py": "rate = 1\n",
+    "test_tax.py": """
+import subprocess, sys
+
+def test_tax():
+    subprocess.run([sys.executable, "-c", "from tax import rate; assert rate == 1"], check=True)
+""",
+}
+
+# Notes where the bytecode of a session goes, and checks what pytest adds to assertions.
+OWN_CACHE = """
+import os, pathlib, sys
+import pytest
+import helper
+
+def test_rewritten_assertions():
+    value = 1
+    with pytest.raises(AssertionError, match="assert 1 == 2"): assert value == 2
+    with pytest.raises(AssertionError, match="assert 1 == 2"): helper.check(value)
+def test_cache():
+    names = {path.name.split(".")[0] for path in pathlib.Path(sys.pycache_prefix).rglob("*.pyc")}
+    assert {"conftest", "helper", "test_cache"} <= names
+    with open("places", "a") as file:
+        print(sys.pycache_prefix, oct(os.stat(sys.pycache_prefix).st_mode & 0o777), file=file)
+"""
+
+
+class BytecodeTests(LiveTestCase):
+    """Python trusts its bytecode while the size and the whole second of the source still match.
+
+    Every file here has the same fixed time, before and after an edit. So these edits always look
+    like none to Python, however fast or slow a machine is.
+    """
+
+    def write(self, box: Sandbox, files: dict[str, str]) -> None:
+        box.write(files)
+        for name in files:
+            os.utime(box.project / name, (1_700_000_000, 1_700_000_000))
+
+    def run_python(self, box: Sandbox, *arguments: str) -> int:
+        """Run Python as a user does, with the usual bytecode."""
+        command = [sys.executable, *arguments]
+        return subprocess.run(command, cwd=box.project, capture_output=True, timeout=60).returncode
+
+    def run_usual_pytest(self, box: Sandbox) -> int:
+        """Tell what pytest alone makes of the bytecode that is there, without a change to it."""
+        return self.run_python(box, "-B", "-m", "pytest")
+
+    def read_bytecode(self, box: Sandbox) -> dict[Path, tuple[bytes, int]]:
+        """Read all bytecode of a user, with the time at which each file was written."""
+        found = [*box.project.rglob("*.pyc"), *box.other.rglob("*.pyc")]
+        return {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in found}
+
+    def assert_same_bytecode(self, box: Sandbox, saved: dict[Path, tuple[bytes, int]]) -> None:
+        found = self.read_bytecode(box)
+        paths = saved.keys() | found.keys()
+        self.assertEqual([path for path in paths if saved.get(path) != found.get(path)], [])
+
+    def assert_after(self, box: Sandbox, code: int, **after: int) -> None:
+        """Compare with the baseline and expect these outcomes. All others have to be 0."""
+        found, text, _ = call(box.project, "after", "--pytest", "--json")
+        [check] = json.loads(text)["checks"]
+        self.assertEqual((found, check["after_tests"]), (code, {**NO_TESTS, **after}))
+
+    def test_an_edit_that_python_overlooks_is_noticed(self) -> None:
+        other_value = {"tax.py": "rate = 2\n"}
+        other_test = {"test_tax.py": TAX["test_tax.py"].replace("rate == 1", "rate == 2")}
+        for name, original, edit, has_prefix in (
+            ("an imported module", TAX, other_value, False),
+            ("one with its bytecode in a chosen directory", TAX, other_value, True),
+            ("one that only another Python imports", TAX_IN_ANOTHER_PYTHON, other_value, False),
+            ("a test file", TAX, other_test, False),
+        ):
+            with self.subTest(name), project_with({}) as box:
+                if has_prefix:
+                    os.environ["PYTHONPYCACHEPREFIX"] = str(box.other)
+                self.write(box, original)
+                self.assertEqual(self.run_python(box, "-m", "pytest"), 0)
+                saved = self.read_bytecode(box)
+                self.assertEqual({box.other in path.parents for path in saved}, {has_prefix})
+                self.assertEqual(call(box.project, "before", "--pytest")[0], 0)
+
+                self.write(box, edit)
+                # Some pytest versions compare the content of a test file, but never of others.
+                is_overlooked = edit is not other_test or any(
+                    path.name.startswith("test_tax.") and data[4:8] == bytes(4)
+                    for path, (data, _) in saved.items()
+                )
+                self.assertEqual(self.run_usual_pytest(box), 0 if is_overlooked else 1)
+                self.assert_after(box, 1, failed=1)
+                self.write(box, original)
+                self.assert_after(box, 0, passed=1)
+                self.assert_same_bytecode(box, saved)
+
+    def test_a_baseline_never_describes_outdated_bytecode(self) -> None:
+        fine, broken = TAX, {**TAX, "tax.py": "rate = 2\n"}
+        for name, mode, old, new, code, passed in (
+            # As an old failure, the edit below would not need any attention.
+            ("an outdated failure", "timestamp", broken, fine, 1, 1),
+            # Python never compares this kind of bytecode with its source.
+            ("an outdated pass", "unchecked-hash", fine, broken, 0, 0),
+        ):
+            with self.subTest(name), project_with({}) as box:
+                self.write(box, old)
+                compile_all = ("-m", "compileall", "-q", "--invalidation-mode", mode, ".")
+                self.assertEqual(self.run_python(box, *compile_all), 0)
+                self.write(box, new)
+                self.assertEqual(self.run_usual_pytest(box), passed, "Python overlooks the edit")
+                self.assertEqual(call(box.project, "before", "--pytest")[0], 0)
+                self.assert_after(box, 0, passed=passed, failed=1 - passed)
+                self.write(box, old)
+                self.assert_after(box, code, passed=1 - passed, failed=passed)
+
+    def test_an_unchanged_project_is_stable_and_gets_no_bytecode(self) -> None:
+        with project_with({}) as box:
+            self.write(box, TAX)
+            self.assertEqual(call(box.project, "before", "--pytest")[0], 0)
+            for _ in range(2):
+                self.assert_after(box, 0, passed=1)
+            self.assert_same_bytecode(box, {})
+
+    def test_each_session_has_a_private_cache_that_it_does_not_leave_behind(self) -> None:
+        files = {
+            "conftest.py": "import pytest\npytest.register_assert_rewrite('helper')\n",
+            "helper.py": "def check(value): assert value == 2\n",
+            "test_cache.py": OWN_CACHE,
+        }
+        with project_with(files) as box:
+            for prefix in ("", str(box.other)):
+                with mock.patch.dict(os.environ, PYTHONPYCACHEPREFIX=prefix):
+                    run = observe(box)
+                self.assertEqual([test.outcome for test in run.tests], [Outcome.PASSED] * 2, run)
+            places = [
+                line.rsplit(" ", 1) for line in (box.project / "places").read_text().splitlines()
+            ]
+            self.assertEqual([mode for _, mode in places], ["0o700"] * 2)
+            self.assertEqual(len({place for place, _ in places}), 2)
+            self.assertFalse([place for place, _ in places if os.path.exists(place)])
+            self.assertEqual(list(box.other.iterdir()), [])
 
 
 class PluginTests(LiveTestCase):
