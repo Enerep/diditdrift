@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]  # Older ones do not know this form of a license.
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "diditdrift"
+dynamic = ["version"]
+description = "Check what changed during a coding agent's work."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []  # Only --pytest needs more, and that uses the pytest of the project.
+
+[project.urls]
+Source = "https://github.com/Enerep/diditdrift"
+
+[project.scripts]
+diditdrift = "diditdrift.cli:main"
+
+[tool.setuptools]
+packages = ["diditdrift"]
+
+[tool.setuptools.dynamic]
+version = { attr = "diditdrift.__version__" }

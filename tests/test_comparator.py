@@ -626,7 +626,7 @@ class OrderingTests(unittest.TestCase):
 
 
 class VerdictPrecedenceTests(unittest.TestCase):
-    """Separate test checks stand in for the file and CSV checks that arrive in M2."""
+    """Separate test checks stand in for other kinds, which test_data.py combines for real."""
 
     def test_one_comparison_keeps_every_kind_of_result(self) -> None:
         before = run_of(
@@ -811,7 +811,18 @@ class HandBuiltEvidenceTests(unittest.TestCase):
                 self.assertNotIn(RAW_ERROR, str(raised.exception))
 
     def test_a_run_only_stops_for_a_reason_its_collector_can_state(self) -> None:
-        stated = (GapReason.COLLECTION_ERROR, GapReason.INTERRUPTED)
+        stated = (
+            GapReason.COLLECTION_ERROR,
+            GapReason.INTERRUPTED,
+            GapReason.TIMED_OUT,
+            GapReason.PYTEST_UNAVAILABLE,
+            GapReason.PYTEST_ERROR,
+            GapReason.FILTERED_RUN,
+            GapReason.UNSUPPORTED_RUN,
+            GapReason.CONFLICTING_RESULTS,
+            GapReason.TOO_MANY_TESTS,
+            GapReason.DUPLICATE_TEST_IDS,
+        )
         for reason in stated:
             with self.subTest(reason=reason):
                 report = compare_tests(CHECK, CLEAN, replace(CLEAN, incomplete_reason=reason))

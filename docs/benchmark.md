@@ -4,6 +4,8 @@
 
 **Proposal only.** There are no runs, scores or rankings yet. First measure whether the detector classifies known changes correctly. Later measure what happens when agents try real tasks. Keep the answer keys independent of diditdrift in both studies.
 
+The fixture families below already exist as [regression tests](../tests/test_fixture_families.py) with small synthetic projects. They guard the rules. They are not a benchmark and say nothing about accuracy.
+
 ## First test the detector
 
 Use tiny, synthetic projects with a frozen starting tree, an explicit scope, a patch, a human-reviewed expected result and a reason. Pair each harmful edit with a nearby harmless one. Run the paired cases from clean temporary directories without a model, credentials or network access.
