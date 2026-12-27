@@ -62,6 +62,8 @@ class GapReason(Enum):
     UNREADABLE_INPUT = "unreadable_input"
     UNSAFE_PATH = "unsafe_path"
     CHANGED_DURING_READ = "changed_during_read"
+    # Detected before reading a file or a table.
+    UNVERIFIED_START = "unverified_start"  # The stream may already have lost its first bytes.
     # Detected while capturing a table.
     INVALID_TEXT = "invalid_text"
     MALFORMED_CSV = "malformed_csv"  # Also a field over the size limit of the csv module.

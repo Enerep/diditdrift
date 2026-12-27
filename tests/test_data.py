@@ -58,6 +58,9 @@ OTHER_SECRET = b"synthetic comparison secret 0002"
 ORDERS = b"id,total\nA,12.00\nB,17.00\n"
 NO_ORDERS = b"id,total\n"
 
+# U+FEFF in UTF-8. Many programs write it as a byte order mark at the start of an export.
+MARK = b"\xef\xbb\xbf"
+
 # Every private value in the privacy tests contains this word.
 CANARY = "canary"
 
@@ -73,7 +76,9 @@ UNUSABLE_TABLES = (
     ("no key header", b"total\n1\n", GapReason.MISSING_KEY_HEADER),
     ("a key header in another case", b"ID,total\nA,1\n", GapReason.MISSING_KEY_HEADER),
     ("a key header with a space", b" id,total\nA,1\n", GapReason.MISSING_KEY_HEADER),
-    ("a key header after a byte order mark", b"\xef\xbb\xbfid,t\n", GapReason.MISSING_KEY_HEADER),
+    ("a key header after two marks", MARK + MARK + b"id,t\n", GapReason.MISSING_KEY_HEADER),
+    ("only a byte order mark", MARK, GapReason.MISSING_KEY_HEADER),
+    ("a byte order mark cut off at the end", b"\xef\xbb", GapReason.INVALID_TEXT),
     ("a repeated header", b"id,total,total\nA,1,1\n", GapReason.DUPLICATE_HEADERS),
     ("a repeated key header", b"id,total,id\nA,1,A\n", GapReason.DUPLICATE_HEADERS),
     ("a repeated added header", b"id,total,n,n\nA,1,2,2\n", GapReason.DUPLICATE_HEADERS),
@@ -121,6 +126,24 @@ class PausingStream(io.BytesIO):
         return super().read(size) or None
 
     read1 = read
+
+
+class UnplacedStream(io.BytesIO):
+    """Lost its first line before the capture, and cannot show it. The rest looks complete."""
+
+    def __init__(self, rest: bytes, can_seek: bool, position: int | Exception | None) -> None:
+        super().__init__(b"canary,lost\n" + rest)
+        self.readline()
+        self._can_seek = can_seek
+        self._position = position
+
+    def seekable(self) -> bool:
+        return self._can_seek
+
+    def tell(self) -> int | None:
+        if isinstance(self._position, Exception):
+            raise self._position
+        return self._position
 
 
 def file_report(
@@ -525,6 +548,192 @@ class KeyedTableTests(unittest.TestCase):
                 self.assertEqual(decision(report), expected_decision)
                 self.assertEqual([finding.rule for finding in report.findings], rules)
                 self.assertEqual([gap.reason for gap in report.gaps], reasons)
+
+
+class ByteOrderMarkTests(unittest.TestCase):
+    """One leading mark belongs to the encoding of a table, but to the content of a file."""
+
+    def test_exports_with_and_without_a_mark_are_equivalent(self) -> None:
+        exports = (
+            # name, the same two orders
+            ("key first", ORDERS),
+            ("key later", b"total,id\n12.00,A\n17.00,B\n"),
+            ("quoted headers", b'"id","total"\r\n"A","12.00"\r\n"B","17.00"\r\n'),
+        )
+        for before_name, before in exports:
+            for after_name, after in exports:
+                for marks in ((b"", MARK), (MARK, b""), (MARK, MARK)):
+                    with self.subTest(before=before_name, after=after_name, marks=marks):
+                        report = table_report(marks[0] + before, marks[1] + after)
+
+                        self.assertEqual(decision(report), STABLE)
+                        self.assertEqual(report, Report((), (table_change(2, 2),), ()))
+
+    def test_a_mark_hides_no_change(self) -> None:
+        cases = (
+            # name, before, after, finding
+            (
+                "a changed value",
+                ORDERS,
+                b"id,total\nA,12.00\nB,71.00\n",
+                table_change(2, 2, changed=(2,)),
+            ),
+            (
+                "a replaced key",
+                ORDERS,
+                b"id,total\nC,12.00\nB,17.00\n",
+                table_change(2, 2, removed=(1,), added=(1,)),
+            ),
+            (
+                "a renamed first header",
+                b"total,id\n12.00,A\n",
+                b"amount,id\n12.00,A\n",
+                table_change(1, 1, missing_columns=(1,), changed=None),
+            ),
+        )
+        for name, before, after, finding in cases:
+            for marks in ((b"", MARK), (MARK, b""), (MARK, MARK)):
+                with self.subTest(name, marks=marks):
+                    report = table_report(marks[0] + before, marks[1] + after)
+
+                    self.assertEqual(decision(report), REGRESSED)
+                    self.assertEqual(report.findings, (finding,))
+
+    def test_a_mark_split_between_reads_is_ignored(self) -> None:
+        # SlowStream returns one byte per read, so no read holds the whole mark.
+        changed = b"id,total\nA,12.00\nB,71.00\n"
+        cases = (
+            # name, before, after, decision
+            ("in the current table", ORDERS, SlowStream(MARK + ORDERS), STABLE),
+            ("in the baseline", SlowStream(MARK + ORDERS), ORDERS, STABLE),
+            ("before a changed table", ORDERS, SlowStream(MARK + changed), REGRESSED),
+            ("before a changed baseline", SlowStream(MARK + changed), ORDERS, REGRESSED),
+        )
+        for name, before, after, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(decision(table_report(before, after)), expected)
+
+    def test_any_other_mark_is_ordinary_text(self) -> None:
+        plain = b"total,id\n12.00,A\n17.00,B\n"
+        cases = (
+            # name, the same table with U+FEFF in its text, finding
+            (
+                "a second leading mark",
+                MARK + MARK + plain,
+                table_change(2, 2, missing_columns=(1,), changed=None),
+            ),
+            (
+                "inside the first quoted header",
+                b'"' + MARK + b'total",id\n12.00,A\n17.00,B\n',
+                table_change(2, 2, missing_columns=(1,), changed=None),
+            ),
+            (
+                "before the first value",
+                b"total,id\n" + MARK + b"12.00,A\n17.00,B\n",
+                table_change(2, 2, changed=(1,)),
+            ),
+            (
+                "after a key",
+                b"total,id\n12.00,A\n17.00,B" + MARK + b"\n",
+                table_change(2, 2, removed=(2,), added=(2,)),
+            ),
+        )
+        for name, marked, finding in cases:
+            for before, after in ((plain, marked), (marked, plain)):
+                with self.subTest(name, before=before):
+                    report = table_report(before, after)
+
+                    self.assertEqual(decision(report), REGRESSED)
+                    self.assertEqual(report.findings, (finding,))
+            with self.subTest(name, before="the same text"):
+                self.assertEqual(decision(table_report(marked, marked)), STABLE)
+
+    def test_a_protected_file_still_compares_the_mark(self) -> None:
+        self.assertEqual(decision(file_report(ORDERS, MARK + ORDERS)), REGRESSED)
+        self.assertEqual(decision(file_report(MARK + ORDERS, ORDERS)), REGRESSED)
+        self.assertEqual(decision(file_report(MARK + ORDERS, MARK + ORDERS)), STABLE)
+
+    def test_a_marked_key_header_is_no_longer_missing(self) -> None:
+        # UNUSABLE_TABLES used to expect MISSING_KEY_HEADER for this input on either side, because
+        # the mark was read as part of the header "id". So equivalent exports with and without a
+        # mark could not be compared. Now one leading mark is ignored (docs/architecture.md), which
+        # leaves an empty table with the columns "id" and "t".
+        content = b"\xef\xbb\xbfid,t\n"
+        cases = (
+            # name, before, after, decision, entry
+            (
+                "after",
+                ORDERS,
+                content,
+                REGRESSED,
+                table_change(2, 0, missing_columns=(2,), removed=(1, 2), changed=None),
+            ),
+            (
+                "before",
+                content,
+                ORDERS,
+                REGRESSED,
+                table_change(0, 2, missing_columns=(2,), added=(1, 2), changed=None),
+            ),
+            ("both", content, content, STABLE, table_change(0, 0)),
+        )
+        for name, before, after, expected, entry in cases:
+            with self.subTest(side=name):
+                report = table_report(before, after)
+
+                self.assertEqual(decision(report), expected)
+                self.assertEqual((*report.findings, *report.context), (entry,))
+
+
+class StreamStartTests(unittest.TestCase):
+    """The rest of a partly read stream can look like a whole file, so its start must be known."""
+
+    def test_an_unknown_start_is_incomplete(self) -> None:
+        cases = (
+            # name, whether it can seek, what tell() returns or raises
+            ("a pipe", False, io.UnsupportedOperation("canary-error")),
+            ("a pipe that only counts later reads", False, 0),
+            ("a position that cannot be read", True, OSError(5, "canary-error", "/canary/path")),
+            ("no position", True, None),
+        )
+        for name, can_seek, position in cases:
+            for compare in (file_report, table_report):
+                for side in Side:
+                    with self.subTest(name, compare=compare.__name__, side=side.value):
+                        stream = UnplacedStream(ORDERS, can_seek, position)
+                        inputs = (stream, ORDERS) if side is BEFORE else (ORDERS, stream)
+
+                        report = compare(*inputs)
+
+                        self.assertEqual(decision(report), INCOMPLETE)
+                        self.assertEqual((report.findings, report.context), ((), ()))
+                        self.assertIn((GapReason.UNVERIFIED_START, side), gaps_of(report))
+                        self.assertNotIn(CANARY, repr(report))
+                        self.assertFalse(stream.closed)
+                        self.assertEqual(stream.read(), ORDERS)
+
+    def test_a_closed_stream_is_incomplete(self) -> None:
+        closed = io.BytesIO(ORDERS)
+        closed.close()
+        for compare in (file_report, table_report):
+            for inputs in ((closed, ORDERS), (ORDERS, closed)):
+                with self.subTest(compare=compare.__name__, before=inputs[0]):
+                    self.assertEqual(decision(compare(*inputs)), INCOMPLETE)
+
+    def test_bytes_and_fresh_seekable_streams_are_still_compared(self) -> None:
+        cases: tuple[tuple[str, Callable[[], Source]], ...] = (
+            ("bytes", lambda: ORDERS),
+            ("a stream", lambda: io.BytesIO(ORDERS)),
+            ("a stream with short reads", lambda: SlowStream(ORDERS)),
+            ("a buffered reader, like an open file", lambda: io.BufferedReader(io.BytesIO(ORDERS))),
+        )
+        for name, build in cases:
+            for compare in (file_report, table_report):
+                with self.subTest(name, compare=compare.__name__):
+                    self.assertEqual(decision(compare(build(), ORDERS)), STABLE)
+                    self.assertEqual(decision(compare(ORDERS, build())), STABLE)
+                    self.assertEqual(decision(compare(build(), NO_ORDERS)), REGRESSED)
+                    self.assertEqual(decision(compare(NO_ORDERS, build())), REGRESSED)
 
 
 class CombinedEvidenceTests(unittest.TestCase):

@@ -10,6 +10,7 @@ import hmac
 import io
 from collections.abc import Iterable
 from functools import partial
+from itertools import chain
 from typing import BinaryIO
 
 from diditdrift.comparator import (
@@ -20,7 +21,8 @@ from diditdrift.comparator import (
     TableSnapshot,
 )
 
-# The whole content of an input, or the collector's reason for having none.
+# The whole content of an input, or the collector's reason for having none. Only a seekable stream
+# can show that it is still at its start.
 Source = bytes | BinaryIO | GapReason
 
 _CHUNK_SIZE = 64 * 1024
@@ -32,6 +34,8 @@ def capture_file(source: Source, secret: bytes) -> FileSnapshot | GapReason:
     if isinstance(source, GapReason):
         return _stated_reason(source)
     stream = _as_stream(source)
+    if isinstance(stream, GapReason):
+        return stream
     digest = _start_fingerprint(secret, "file")
     try:
         # Only b"" ends the content. A read that gives None raises instead of looking complete.
@@ -68,10 +72,20 @@ def _stated_reason(reason: GapReason) -> GapReason:
     return reason
 
 
-def _as_stream(source: bytes | BinaryIO) -> BinaryIO:
-    """Wrap bytes, and refuse a used stream because its rest could look like a whole file."""
+def _as_stream(source: bytes | BinaryIO) -> BinaryIO | GapReason:
+    """Wrap bytes, and refuse a used stream because its rest could look like a whole file.
+
+    An unknown position is a gap in the evidence. A known later one is a mistake by the caller.
+    """
     stream = io.BytesIO(source) if isinstance(source, bytes) else source
-    if stream.seekable() and stream.tell() != 0:
+    try:
+        # A stream that cannot seek may only count later reads, so its position proves nothing.
+        position = stream.tell() if stream.seekable() else None
+    except (OSError, ValueError):  # A closed stream raises ValueError.
+        position = None
+    if position is None:
+        return GapReason.UNVERIFIED_START
+    if position != 0:
         raise ValueError("a stream must be at its start")
     return stream
 
@@ -79,9 +93,14 @@ def _as_stream(source: bytes | BinaryIO) -> BinaryIO:
 def _capture_rows(
     source: bytes | BinaryIO, secret: bytes, key_column: str, scope: tuple[str, ...] | None
 ) -> TableSnapshot | GapReason:
-    text = io.TextIOWrapper(_as_stream(source), encoding="utf-8", newline="")
+    stream = _as_stream(source)
+    if isinstance(stream, GapReason):
+        return stream
+    text = io.TextIOWrapper(stream, encoding="utf-8", newline="")
     try:
-        table = _read_rows(text, secret, key_column, scope)
+        # One leading byte order mark belongs to the encoding. Any other U+FEFF is ordinary text.
+        first_line = next(text, "").removeprefix("\ufeff")
+        table = _read_rows(chain([first_line], text), secret, key_column, scope)
         # Read to the end, so that invalid text is found however a stream splits its content.
         for _ in text:
             pass

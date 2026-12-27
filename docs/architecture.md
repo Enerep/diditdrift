@@ -36,6 +36,8 @@ Use owner-only permissions, an exclusive per-project lock and atomic publication
 
 ## Collection rules
 
+Read every file and table from its first byte. The rest of a partly read stream can look complete. If a stream cannot show that it is at its start, as with a pipe, leave it unread and report `unverified_start`.
+
 ### Ordinary files
 
 Limit reads to user-selected relative regular files below the working directory. Reject absolute paths, parent traversal, symlink components and special files. Open relative to a trusted directory handle, checking each component without following links. Stream bytes and check file identity and metadata for changes during the read. Distinguish a confirmed absence from a failed read. A missing input during capture invalidates the baseline.
@@ -43,6 +45,8 @@ Limit reads to user-selected relative regular files below the working directory.
 ### Keyed CSV
 
 Use the [standard CSV reader](https://docs.python.org/3/library/csv.html) with strict parsing, comma delimiter, double quotes, UTF-8, preserved embedded newlines and no type inference. Require distinct nonempty headers, an exact key header, rectangular rows and distinct nonempty keys. Reject malformed data and stop at documented size limits. Never silently sample.
+
+Ignore one leading UTF-8 byte order mark, because equivalent exports may differ in it. Any other U+FEFF stays part of the text. Ordinary files still compare every byte, including a mark.
 
 1. Save fingerprints of the original headers in order and mark the key column. For each record, keep its key fingerprint, its original logical row number and one fingerprint of the tuple of original field values.
 2. At comparison, match headers by fingerprint. Reorder the current fields to the original projection before fingerprinting. Exclude newly added columns. Missing original non-key headers break the schema rule. Suppress value comparisons that need those headers.
