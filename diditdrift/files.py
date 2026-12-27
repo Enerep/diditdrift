@@ -11,6 +11,7 @@ import os
 import stat
 import struct
 import sys
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -25,6 +26,9 @@ MAX_TABLE_BYTES = 100 * 1024 * 1024
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 # Without O_NONBLOCK, a pipe that replaces a file after the check could block forever.
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+# Linux dates every change back to the last tick of its clock, which is up to 10 ms ago.
+_TWO_TICKS = 20_000_000  # Nanoseconds.
 
 _Snapshot = TypeVar("_Snapshot", FileSnapshot, TableSnapshot)
 
@@ -110,6 +114,9 @@ def _read_input(
                 return GapReason.UNSAFE_PATH
             if max_bytes is not None and original.size > max_bytes:
                 return GapReason.FILE_TOO_LARGE
+            if time.time_ns() - original.changed < _TWO_TICKS:
+                # A further change within the same tick would look like this one.
+                time.sleep(_TWO_TICKS / 1_000_000_000)
             handle = os.open(name, _FILE_FLAGS, dir_fd=parent)
     except FileNotFoundError:
         return GapReason.MISSING_INPUT

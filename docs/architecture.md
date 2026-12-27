@@ -47,7 +47,7 @@ Read every file and table from its first byte. The rest of a partly read stream 
 
 Limit reads to user-selected relative regular files below the working directory. Reject absolute paths, parent traversal, symlink components and special files. Open relative to a trusted directory handle, checking each component without following links. Stream bytes and check file identity and metadata for changes during the read. Distinguish a confirmed absence from a failed read. A missing input during capture invalidates the baseline.
 
-The size of a kept file is not limited. A read ends at the size that the file had at its start, so one that keeps growing is incomplete instead of endless.
+The size of a kept file is not limited. A read ends at the size that the file had at its start, so one that keeps growing is incomplete instead of endless. Linux gives two changes within one tick of its clock the same time, so a file that has only just changed is read 20 ms later.
 
 ### Keyed CSV
 

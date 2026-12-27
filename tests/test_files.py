@@ -5,15 +5,18 @@ Run with the rest of the suite from the repository root.
     python3 -B -W error -m unittest discover -s tests -v
 """
 
+import dataclasses
 import os
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from collections.abc import Callable, Iterator
 from contextlib import chdir, contextmanager
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import BinaryIO
@@ -31,6 +34,7 @@ from diditdrift.files import (
     read_projection,
     read_table,
 )
+from support import recreate
 
 SECRET = b"synthetic comparison secret 0001"
 PRICES = b"tax: 5\n" * 40_000  # Several reads long.
@@ -300,6 +304,39 @@ class ChangeDuringReadTests(unittest.TestCase):
             with self.subTest(name), synthetic_project() as (root, project):
                 self.assertIs(self.read_with(root, project, lambda: edit(root)), CHANGED)
 
+    def test_an_edit_within_one_tick_of_the_clock_is_noticed(self) -> None:
+        """Linux dates a change back to its last tick. This gives every system such a clock."""
+        tick = 10_000_000
+        exact = files._State.of
+
+        def round_down(status: os.stat_result) -> files._State:
+            state = exact(status)
+            times = {name: getattr(state, name) // tick * tick for name in ("modified", "changed")}
+            return dataclasses.replace(state, **times)
+
+        with synthetic_project() as (root, project):
+            path = root / "config/pricing.json"
+            with mock.patch.object(files._State, "of", round_down):
+                while time.time_ns() % tick > tick // 10:
+                    pass  # Both edits have to fit into the same tick.
+                path.write_bytes(PRICES)
+                edit = partial(path.write_bytes, PRICES.replace(b"5", b"6"))
+                self.assertIs(self.read_with(root, project, edit), CHANGED)
+
+    def test_only_a_file_that_has_just_changed_is_waited_for(self) -> None:
+        with synthetic_project() as (root, project):
+            changed = (root / "config/pricing.json").stat().st_ctime_ns
+            for age, waits in ((0, 1), (19_999_999, 1), (20_000_000, 0)):
+                with (
+                    self.subTest(age=age),
+                    mock.patch.object(files.time, "time_ns", return_value=changed + age),
+                    mock.patch.object(files.time, "sleep") as sleep,
+                ):
+                    self.assertIsInstance(
+                        read_file(project, "config/pricing.json", SECRET), FileSnapshot
+                    )
+                    self.assertEqual(sleep.call_count, waits)
+
     def test_an_edit_elsewhere_is_no_change(self) -> None:
         with synthetic_project() as (root, project):
             expected = capture_file(PRICES, SECRET)
@@ -398,8 +435,7 @@ class ChangeDuringReadTests(unittest.TestCase):
 class DirectoryIdentityTests(unittest.TestCase):
     def test_a_replacement_at_the_same_path_is_another_directory(self) -> None:
         with synthetic_project() as (root, project):
-            shutil.rmtree(root)
-            root.mkdir()
+            recreate(root)
 
             with open_project(str(root)) as replacement:
                 self.assertEqual(replacement.path, project.path)

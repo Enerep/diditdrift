@@ -3,6 +3,7 @@
 import hashlib
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -77,6 +78,13 @@ def sandbox() -> Iterator[Sandbox]:
         box = Sandbox(Path(directory).resolve())
         with mock.patch.dict(os.environ, XDG_STATE_HOME=str(box.home)):
             yield box
+
+
+def recreate(directory: Path) -> None:
+    """Replace a directory by an empty one, which Linux may give the same number."""
+    shutil.rmtree(directory)
+    time.sleep(0.02)  # Its clock for new files only moves every few milliseconds.
+    directory.mkdir()
 
 
 def call(project: Path, *arguments: str) -> tuple[int, str, str]:

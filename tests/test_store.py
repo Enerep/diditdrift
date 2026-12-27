@@ -37,7 +37,7 @@ from diditdrift.comparator import (
 )
 from diditdrift.files import DirectoryIdentity, open_project
 from diditdrift.store import Baseline, SavedInput, StateError, open_state
-from support import REPOSITORY, Sandbox, sandbox
+from support import REPOSITORY, Sandbox, recreate, sandbox
 
 SECRET = b"synthetic comparison secret 0001"
 OTHER_SECRET = b"synthetic comparison secret 0002"
@@ -232,8 +232,7 @@ class DirectoryBindingTests(StoreTestCase):
     def test_a_replacement_does_not_inherit_the_baseline(self) -> None:
         with sandbox() as box:
             save(box.project)
-            shutil.rmtree(box.project)
-            box.project.mkdir()
+            recreate(box.project)
 
             with self.assert_refused(GapReason.REPLACED_DIRECTORY):
                 load(box.project)
