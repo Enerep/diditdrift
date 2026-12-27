@@ -1,0 +1,7 @@
+# Python, pytest and a build leave these behind.
+__pycache__/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.venv/

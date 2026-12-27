@@ -1,0 +1,41 @@
+# The release checks of docs/mvp.md on both platforms. All of their projects are synthetic.
+name: Checks
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:  # These two jobs use an older pytest. The others use the newest one.
+          - { os: ubuntu-latest, python: "3.11", pytest: "pytest==7.*" }
+          - { os: ubuntu-latest, python: "3.13", pytest: "pytest==8.*" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run the tests without pytest
+        run: python3 -B -W error -m unittest discover -s tests -v
+      - name: Build the wheel and use it outside of the checkout
+        run: python3 -B -W error -m unittest discover -s tests -p check_wheel.py -v
+      - name: Run the tests with pytest
+        env:
+          PYTEST: ${{ matrix.pytest || 'pytest' }}
+        run: |
+          python3 -m pip install "$PYTEST" pytest-xdist pytest-rerunfailures
+          python3 -B -W error -m unittest discover -s tests -v
