@@ -4,7 +4,7 @@
 
 diditdrift is a local CLI that checks what changed during a coding agent's work. Pick the tests, files or data you want to preserve. Compare them again before you accept the changes.
 
-**Release candidate** · [MVP](docs/mvp.md) · [Architecture](docs/architecture.md) · [Research](docs/research.md) · [Benchmark plan](docs/benchmark.md) · [MIT](LICENSE)
+**Release candidate** · [Examples](docs/examples.md) · [MVP](docs/mvp.md) · [Architecture](docs/architecture.md) · [Research](docs/research.md) · [Benchmark plan](docs/benchmark.md) · [MIT](LICENSE)
 
 > [!NOTE]
 > The v0.1.0 release candidate passed the [local checks](docs/mvp.md#release-gate) on macOS and in a Linux container. Until the first package is published, [install it from a checkout](#install-it-from-a-checkout).
@@ -38,6 +38,10 @@ $ diditdrift after --pytest
 
 A renamed test could explain the missing result. The export breaks a stricter rule. It must contain exactly the original order IDs.
 
+> **10,000 orders. $500,000 in sales. All five tests pass.**
+>
+> In the [synthetic checkout demo](docs/examples.md), two orders disappear, two totals trade places and a 30-day refund window becomes 365 days. [Run it yourself](docs/examples.md#run-the-demo) to see what happens when the missing test comes back.
+
 ## What would you like to protect?
 
 | Before the edit | What the comparison checks |
@@ -49,6 +53,20 @@ A renamed test could explain the missing result. The export breaks a stricter ru
 It works directly with the files on disk, including uncommitted edits. No account, telemetry, model calls or AI API bill. Only `--pytest` runs project code. Tests and their plugins can write files, access the network or incur costs of their own. See [privacy and trust](SECURITY.md).
 
 A comparison can show that an ID appeared. It cannot tell whether that ID is genuine, who changed it or whether the rest of the project works.
+
+### A Next.js redesign
+
+The homepage can change. The login code, database schema, dependency lockfile and logo should stay exactly as they are. From the project root, choose the paths that exist in your app.
+
+```bash
+diditdrift before \
+  --keep src/auth.ts \
+  --keep prisma/schema.prisma \
+  --keep package-lock.json \
+  --keep public/logo.png
+```
+
+After the redesign, run `diditdrift after`. A changed or missing logo breaks the rule just as a changed TypeScript file would. This checks the selected files byte for byte without running Next.js or a test suite.
 
 ## Install it from a checkout
 
