@@ -109,7 +109,8 @@ def _read_option(config, name) -> bool:
             value = config.getini(name)
         except (KeyError, ValueError):  # This plugin has no such setting.
             return False
-    return str(value) not in ("", "0", "None")
+    # Without a value, there can be nothing, an empty text or, in pytest 7, an empty list.
+    return bool(value) and str(value) != "0"
 
 
 def _digest(text: str) -> str:
