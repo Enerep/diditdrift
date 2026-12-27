@@ -31,6 +31,7 @@ from pathlib import Path
 from unittest import mock
 
 from diditdrift import __version__, cli, pytest_session
+from diditdrift.checks import Comparison, compare_nothing
 from diditdrift.comparator import (
     GapReason,
     ObservedTest,
@@ -40,6 +41,7 @@ from diditdrift.comparator import (
     SuiteRun,
 )
 from diditdrift.files import Project, open_project
+from diditdrift.json_report import render_json
 from diditdrift.store import open_state
 from support import REPOSITORY, Sandbox, call, run, run_code, sandbox
 
@@ -487,6 +489,7 @@ class FailureTests(CommandTestCase):
                 code, text, errors = call(box.project, "after", "--json")
                 self.assertEqual(json.loads(text)["gaps"][0]["reason"], "internal_error")
                 self.assertNotIn("canary", page + text + errors)
+            self.assertEqual(box.snapshot(), saved)
             call(box.project, "forget")
             with mock.patch.object(cli, "capture_baseline", fail):
                 code, output, errors = call(box.project, "before", *SELECT_BOTH)
@@ -494,7 +497,26 @@ class FailureTests(CommandTestCase):
                 self.assertIn("NOT SAVED  an error in diditdrift", errors)
                 self.assertNotIn("canary", errors)
                 self.assertEqual(box.files(), {"diditdrift"})
-            self.assertTrue(saved)
+
+    def test_an_error_while_showing_a_result_is_never_a_verdict(self) -> None:
+        def fail(*_: object) -> None:
+            raise ValueError("canary")
+
+        def fail_with_checks(comparison: Comparison) -> str:
+            return fail() if comparison.checks else render_json(comparison)
+
+        nothing = render_json(compare_nothing(GapReason.INTERNAL_ERROR))
+        with shop() as box:
+            for command, renderer, failing, output in (
+                (("before", *SELECT_BOTH), "render_saved", fail, ""),
+                (("after",), "render_comparison", fail, ""),
+                (("after", "--json"), "render_json", fail_with_checks, nothing),
+                (("forget",), "render_forgotten", fail, ""),
+            ):
+                with self.subTest(command), mock.patch.object(cli, renderer, failing):
+                    code, shown, errors = call(box.project, *command)
+                    self.assertEqual((code, shown), (2, output))
+                    self.assertRegex(errors, r"^diditdrift \S+: ValueError at cli\.py:\d+\n$")
 
     def test_an_interrupt_is_not_a_verdict(self) -> None:
         with shop() as box:
@@ -633,8 +655,9 @@ class OutputTests(CommandTestCase):
                     self.assertLessEqual(max(map(len, text.splitlines())), columns)
                     self.assertIn("removed rows 1-2", text)
             # A chosen width also works without a terminal. Nonsense falls back to 80.
-            for chosen, columns in (("40", 40), ("0", 80), ("wide", 80), ("999", 100)):
-                with self.subTest(COLUMNS=chosen):
+            widths = (("40", 40), ("0", 80), ("wide", 80), ("999", 100), ("9" * 5000, 80))
+            for chosen, columns in widths:
+                with self.subTest(COLUMNS=chosen[:5]):
                     text = self.assert_run(box.project, "after", code=1, COLUMNS=chosen)
                     self.assertLessEqual(max(map(len, text.splitlines())), columns)
                     self.assertEqual("\n  Files\n" in text, columns == 40)

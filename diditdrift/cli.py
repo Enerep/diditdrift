@@ -65,9 +65,12 @@ def main(arguments: Sequence[str] | None = None) -> int:
         return options.run(options)
     except _UsageError as error:
         _write(render_usage_error(str(error), error.command, _choose_style(sys.stderr)), sys.stderr)
-        if wants_json:
-            _write(render_json(compare_nothing(GapReason.INVALID_USAGE)), sys.stdout)
-        return _FAILURE
+        reason = GapReason.INVALID_USAGE
+    except Exception as error:  # The commands handle their own, so a result could not be shown.
+        reason = _explain(error)
+    if wants_json:
+        _write(render_json(compare_nothing(reason)), sys.stdout)
+    return _FAILURE
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -257,9 +260,12 @@ def _is_capable(stream: TextIO | None) -> bool:
 
 def _measure_width(stream: TextIO | None) -> int:
     """Prefer COLUMNS, as other programs do. Without a terminal, assume the usual 80."""
-    chosen = os.environ.get("COLUMNS", "")
-    if chosen.isdecimal() and int(chosen) > 0:
-        return int(chosen)
+    try:
+        chosen = int(os.environ.get("COLUMNS", ""))
+    except ValueError:  # Not a number, or one with more digits than Python accepts.
+        chosen = 0
+    if chosen > 0:
+        return chosen
     try:
         return os.get_terminal_size(stream.fileno()).columns or Style.width
     except (AttributeError, OSError):
