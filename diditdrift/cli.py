@@ -7,7 +7,8 @@ ends with exit code 2, because Python's own 1 would mean REGRESSED.
 import argparse
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import NoReturn, TextIO
 
 from diditdrift import __version__
@@ -98,6 +99,9 @@ def _build_parser() -> argparse.ArgumentParser:
     before.add_argument(
         "--key", action="append", metavar="COLUMN", help="the column that identifies its records"
     )
+    before.add_argument(
+        "--pytest", action="store_true", help="run all tests now, which executes project code"
+    )
     before.set_defaults(run=_run_before)
 
     after = commands.add_parser(
@@ -105,6 +109,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="compare with the baseline, which stays as it is",
         description="Compare the same checks with the baseline of this directory.",
         epilog="Exit codes: 0 stable, 1 regressed, 2 incomplete, 3 review.",
+    )
+    after.add_argument(
+        "--pytest", action="store_true", help="run all tests again, if the baseline has them"
     )
     after.add_argument("--json", action="store_true", help="print one redacted JSON object")
     after.set_defaults(run=_run_after)
@@ -120,23 +127,25 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _run_before(options: argparse.Namespace) -> int:
     scope = _read_scope(options)
+    command = "diditdrift before --pytest" if scope.tests else "diditdrift before"
     try:
         with open_project() as project, open_state(project, create=True) as state:
             if state.has_baseline():
                 raise StateError(GapReason.EXISTING_BASELINE)
-            baseline = capture_baseline(project, scope)
+            with _announce_tests(scope.tests):
+                baseline = capture_baseline(project, scope)
             state.save(baseline)
     except CaptureError as error:
-        return _fail("NOT SAVED", error.problems, "diditdrift before")
+        return _fail("NOT SAVED", error.problems, command)
     except (Exception, KeyboardInterrupt) as error:
-        return _fail("NOT SAVED", [(None, _explain(error))], "diditdrift before")
+        return _fail("NOT SAVED", [(None, _explain(error))], command)
     _write(render_saved(baseline, _choose_style(sys.stdout)), sys.stdout)
     return 0
 
 
 def _run_after(options: argparse.Namespace) -> int:
     try:
-        comparison = _compare()
+        comparison = _compare(options.pytest)
     except (Exception, KeyboardInterrupt) as error:
         comparison = compare_nothing(_explain(error))
     if options.json:
@@ -167,23 +176,42 @@ def _read_scope(options: argparse.Namespace) -> Scope:
         refuse("only one --csv with one --key is supported")
     if len(tables) != len(keys):
         refuse("--csv and --key belong together")
-    if not options.keep and not tables:
-        refuse("select at least one check: --keep, or --csv with --key")
+    if not options.keep and not tables and not options.pytest:
+        refuse("select at least one check: --keep, --csv with --key, or --pytest")
     if keys and not keys[0].strip():
         refuse("--key needs the name of a column")
     paths = [normalize_path(path) for path in (*options.keep, *tables)]
     if None in paths:
         refuse("paths must be relative and stay below this directory")
     files = tuple(dict.fromkeys(paths[: len(options.keep)]))
-    return Scope(files, (paths[-1], keys[0]) if tables else None)
+    return Scope(files, (paths[-1], keys[0]) if tables else None, options.pytest)
 
 
-def _compare() -> Comparison:
+def _compare(may_run_tests: bool) -> Comparison:
+    """Compare everything in the baseline, or nothing if that needs another decision first."""
     with open_project() as project, open_state(project) as state:
         baseline = None if state is None else state.load()
         if baseline is None:
             return compare_nothing(GapReason.MISSING_BASELINE)
-        return compare_with_baseline(project, baseline)
+        if may_run_tests and baseline.suite is None:
+            return compare_nothing(GapReason.PYTEST_NOT_IN_BASELINE)
+        if baseline.suite is not None and not may_run_tests:
+            return compare_nothing(GapReason.PYTEST_REQUIRED)
+        with _announce_tests(may_run_tests):
+            return compare_with_baseline(project, baseline)
+
+
+@contextmanager
+def _announce_tests(are_running: bool) -> Iterator[None]:
+    """Tell a waiting person what is going on. Only a terminal can take that back afterwards."""
+    if not are_running or not _is_capable(sys.stderr):
+        yield
+        return
+    _write("  Running the tests ...", sys.stderr)
+    try:
+        yield
+    finally:
+        _write("\r\x1b[K", sys.stderr)
 
 
 def _explain(error: BaseException) -> GapReason:
@@ -213,16 +241,18 @@ def _fail(label: str, problems: Sequence[tuple[str | None, GapReason]], command:
 
 def _choose_style(stream: TextIO | None) -> Style:
     """Use color and Unicode on a capable terminal only, and plain ASCII everywhere else."""
-    capable = (
-        stream is not None
-        and stream.isatty()
-        and os.environ.get("TERM", "dumb") not in ("", "dumb")
-    )
+    capable = _is_capable(stream)
     return Style(
         width=min(_measure_width(stream), _MAX_WIDTH),
         color=capable and not os.environ.get("NO_COLOR"),
         unicode=capable and stream.encoding.lower() in ("utf-8", "utf8"),
     )
+
+
+def _is_capable(stream: TextIO | None) -> bool:
+    if stream is None or not stream.isatty():
+        return False
+    return os.environ.get("TERM", "dumb") not in ("", "dumb")
 
 
 def _measure_width(stream: TextIO | None) -> int:

@@ -1,16 +1,29 @@
 """Disposable projects for the tests, next to an isolated state directory."""
 
 import hashlib
+import io
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from diditdrift import cli, pytest_session
+
 REPOSITORY = Path(__file__).resolve().parent.parent
+
+# Real sessions see no settings and no plugins of whoever runs these tests.
+LIVE_SETTINGS = {
+    "PYTEST_ADDOPTS": "",
+    "PYTEST_PLUGINS": "",
+    "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    # A file can change twice within a second, which bytecode from the first time would hide.
+    "PYTHONDONTWRITEBYTECODE": "1",
+}
 
 
 class Sandbox:
@@ -33,6 +46,30 @@ class Sandbox:
         """List everything below the state directory."""
         return {str(path.relative_to(self.home)) for path in self.home.rglob("*")}
 
+    def snapshot(self) -> dict[str, bytes]:
+        """Read everything below the state directory."""
+        return {str(path): path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
+
+    def write(self, files: dict[str, str]) -> None:
+        """Write text files into the project."""
+        for name, content in files.items():
+            path = self.project / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+
+class Clock:
+    """A clock that passes the time limit of a session once a file called "ready" exists.
+
+    Then it makes no difference how fast a machine is.
+    """
+
+    def __init__(self, box: Sandbox) -> None:
+        self._ready = box.project / "ready"
+
+    def monotonic(self) -> float:
+        return time.monotonic() + (pytest_session.TIME_LIMIT if self._ready.exists() else 0)
+
 
 @contextmanager
 def sandbox() -> Iterator[Sandbox]:
@@ -40,6 +77,14 @@ def sandbox() -> Iterator[Sandbox]:
         box = Sandbox(Path(directory).resolve())
         with mock.patch.dict(os.environ, XDG_STATE_HOME=str(box.home)):
             yield box
+
+
+def call(project: Path, *arguments: str) -> tuple[int, str, str]:
+    """Run a command in this process, which is faster for long lists of cases."""
+    output, errors = io.StringIO(), io.StringIO()
+    with chdir(project), redirect_stdout(output), redirect_stderr(errors):
+        code = cli.main(arguments)
+    return code, output.getvalue(), errors.getvalue()
 
 
 def run(project: Path, *arguments: str, **environment: str) -> subprocess.CompletedProcess[str]:

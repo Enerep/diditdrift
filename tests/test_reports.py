@@ -28,6 +28,7 @@ from diditdrift.comparator import (
     compare_tests,
 )
 from diditdrift.json_report import render_json
+from diditdrift.pytest_session import MAX_TESTS, TIME_LIMIT
 from diditdrift.store import Baseline, SavedInput
 from diditdrift.terminal import (
     Style,
@@ -516,7 +517,10 @@ class TerminalTests(unittest.TestCase):
             GapReason.TOO_MANY_COLUMNS: "more than 10,000 columns",
             GapReason.FIELD_TOO_LARGE: "a field with more than 131,072 characters",
             GapReason.BASELINE_TOO_LARGE: "a baseline of more than 64 MiB",
+            GapReason.TIMED_OUT: "the tests ran for more than 30 minutes",
+            GapReason.TOO_MANY_TESTS: "more than 250,000 tests",
         }
+        self.assertEqual((TIME_LIMIT, MAX_TESTS), (30 * 60, 250_000))
         for reason, text in limits.items():
             with self.subTest(text):
                 page = render_failure("NOT SAVED", [(None, reason)], "diditdrift before", PLAIN)
@@ -544,7 +548,32 @@ class TerminalTests(unittest.TestCase):
     def test_the_short_answers_look_as_designed(self) -> None:
         table = SavedInput("data/orders.csv", orders(120))
         files = tuple(SavedInput(f"{number}.json", pricing()) for number in range(8))
+        passing = [(f"orders:{line}", PASSED) for line in range(1, 25)]
+        failing = [(f"tax:{line}", FAILED) for line in range(1, 9)]
+        others = [("a:1", SKIPPED), ("a:2", XFAILED), ("a:3", XPASSED)]
         cases = (
+            (
+                # From README.md, with the two lines that it leaves out there.
+                render_saved(Baseline(SECRET, (table,), suite(*passing)), RICH),
+                "  Saved    24 passing tests  \u00b7  120 rows\n"
+                "  Scope    all tests  \u00b7  data/orders.csv\n"
+                "  Next     Make the edit, then run diditdrift after --pytest.\n",
+            ),
+            (
+                render_saved(Baseline(SECRET, (files[0],), suite(passing[0], failing[0])), PLAIN),
+                "  Saved    1 passing test  |  1 failing  |  1 file\n"
+                "  Failing  tests/tax.py:1\n"
+                "  Scope    all tests  |  0.json\n"
+                "  Next     Make the edit, then run diditdrift after --pytest.\n",
+            ),
+            (
+                render_saved(Baseline(SECRET, (), suite(*failing, *others)), PLAIN),
+                "  Saved    8 failing tests  |  1 skipped  |  1 xfailed  |  1 xpassed\n"
+                "  Failing  tests/tax.py:1  |  tests/tax.py:2  |  tests/tax.py:3\n"
+                "           tests/tax.py:4  |  tests/tax.py:5  |  and 3 more\n"
+                "  Scope    all tests\n"
+                "  Next     Make the edit, then run diditdrift after --pytest.\n",
+            ),
             (
                 render_saved(Baseline(SECRET, (files[0], table)), RICH),
                 "  Saved    1 file  \u00b7  120 rows\n"

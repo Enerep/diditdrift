@@ -57,12 +57,22 @@ class GapReason(Enum):
     # Stated by the test collector.
     COLLECTION_ERROR = "collection_error"
     INTERRUPTED = "interrupted"
+    TIMED_OUT = "timed_out"
+    PYTEST_UNAVAILABLE = "pytest_unavailable"
+    PYTEST_ERROR = "pytest_error"
+    FILTERED_RUN = "filtered_run"
+    UNSUPPORTED_RUN = "unsupported_run"
+    CONFLICTING_RESULTS = "conflicting_results"
+    TOO_MANY_TESTS = "too_many_tests"
+    DUPLICATE_TEST_IDS = "duplicate_test_ids"
     # Stated by a file collector. Only MISSING_INPUT confirms that there is no file.
     MISSING_INPUT = "missing_input"
     UNREADABLE_INPUT = "unreadable_input"
     UNSAFE_PATH = "unsafe_path"
     CHANGED_DURING_READ = "changed_during_read"
     FILE_TOO_LARGE = "file_too_large"
+    # Detected by reading an input once more after the tests.
+    CHANGED_DURING_TESTS = "changed_during_tests"
     # Detected before reading a file or a table.
     UNVERIFIED_START = "unverified_start"  # The stream may already have lost its first bytes.
     # Detected while capturing a table.
@@ -79,7 +89,6 @@ class GapReason(Enum):
     UNUSABLE_BASELINE = "unusable_baseline"
     # Detected by the comparator.
     EMPTY_RUN = "empty_run"
-    DUPLICATE_TEST_IDS = "duplicate_test_ids"
     INCOMPATIBLE_SETTINGS = "incompatible_settings"
     INCOMPATIBLE_CAPTURES = "incompatible_captures"
     # Stated by the store. There is no usable baseline, so none of the checks can be compared.
@@ -95,12 +104,27 @@ class GapReason(Enum):
     UNAVAILABLE_STATE = "unavailable_state"
     # Stated by the command line. The command ended before it could compare anything.
     INVALID_USAGE = "invalid_usage"
+    PYTEST_REQUIRED = "pytest_required"  # Both commands need --pytest, or neither of them.
+    PYTEST_NOT_IN_BASELINE = "pytest_not_in_baseline"
     UNAVAILABLE_DIRECTORY = "unavailable_directory"
     INTERNAL_ERROR = "internal_error"
 
 
 # A collector can only state these. Every other reason is worked out from the evidence.
-SESSION_REASONS = frozenset({GapReason.COLLECTION_ERROR, GapReason.INTERRUPTED})
+SESSION_REASONS = frozenset(
+    {
+        GapReason.COLLECTION_ERROR,
+        GapReason.INTERRUPTED,
+        GapReason.TIMED_OUT,
+        GapReason.PYTEST_UNAVAILABLE,
+        GapReason.PYTEST_ERROR,
+        GapReason.FILTERED_RUN,
+        GapReason.UNSUPPORTED_RUN,
+        GapReason.CONFLICTING_RESULTS,
+        GapReason.TOO_MANY_TESTS,
+        GapReason.DUPLICATE_TEST_IDS,
+    }
+)
 INPUT_REASONS = frozenset(
     {
         GapReason.MISSING_INPUT,
@@ -419,6 +443,20 @@ def compare_table(
     return _build_report([finding], [])
 
 
+def find_unusable_reason(run: SuiteRun) -> GapReason | None:
+    """Tell why a run cannot be compared, or give None if it can.
+
+    The collector's reason comes first: a partial run cannot show that a suite is empty.
+    """
+    if run.incomplete_reason is not None:
+        return run.incomplete_reason
+    if not run.tests:
+        return GapReason.EMPTY_RUN
+    if len({test.test_id for test in run.tests}) != len(run.tests):
+        return GapReason.DUPLICATE_TEST_IDS
+    return None
+
+
 def combine_reports(*reports: Report) -> Report:
     """Merge independent checks, given in check order, without dropping any evidence."""
     entries = [entry for report in reports for entry in (*report.findings, *report.context)]
@@ -496,24 +534,13 @@ def _positions(matches: Iterable[bool]) -> tuple[int, ...]:
 def _find_gaps(check: str, before: SuiteRun, after: SuiteRun) -> list[Gap]:
     gaps = []
     for side, run in ((Side.BEFORE, before), (Side.AFTER, after)):
-        reason = _find_unusable_reason(run)
+        reason = find_unusable_reason(run)
         if reason is not None:
             gaps.append(Gap(check, reason, side))
     settings_known = before.configuration is not None and after.configuration is not None
     if settings_known and before.configuration != after.configuration:
         gaps.append(Gap(check, GapReason.INCOMPATIBLE_SETTINGS, None))
     return gaps
-
-
-def _find_unusable_reason(run: SuiteRun) -> GapReason | None:
-    """Prefer the collector's reason: a partial run cannot show that a suite is empty."""
-    if run.incomplete_reason is not None:
-        return run.incomplete_reason
-    if not run.tests:
-        return GapReason.EMPTY_RUN
-    if len({test.test_id for test in run.tests}) != len(run.tests):
-        return GapReason.DUPLICATE_TEST_IDS
-    return None
 
 
 def _find_transitions(check: str, before: SuiteRun, after: SuiteRun) -> list[Finding]:

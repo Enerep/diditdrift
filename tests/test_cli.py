@@ -1,6 +1,7 @@
 """The commands as a user runs them, in disposable projects with isolated state (M3).
 
-Run with the rest of the suite from the repository root.
+Test sessions are synthetic here. The real ones are in test_live_pytest.py. Run with the rest of
+the suite from the repository root.
 
     python3 -B -W error -m unittest discover -s tests -v
 """
@@ -19,18 +20,37 @@ import sys
 import termios
 import unittest
 from collections.abc import Callable, Iterator
-from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
+from contextlib import (
+    AbstractContextManager,
+    chdir,
+    contextmanager,
+    redirect_stderr,
+    redirect_stdout,
+)
 from pathlib import Path
 from unittest import mock
 
-from diditdrift import __version__, cli
-from diditdrift.files import open_project
+from diditdrift import __version__, cli, pytest_session
+from diditdrift.comparator import (
+    GapReason,
+    ObservedTest,
+    Outcome,
+    RunConfiguration,
+    SourceLocation,
+    SuiteRun,
+)
+from diditdrift.files import Project, open_project
 from diditdrift.store import open_state
-from support import REPOSITORY, Sandbox, run, run_code, sandbox
+from support import REPOSITORY, Sandbox, call, run, run_code, sandbox
 
 PRICES = b"tax: 5\n"
 ORDERS = b"id,total\nA,12.00\nB,17.00\n"
 SELECT_BOTH = ("--keep", "config/pricing.json", "--csv", "data/orders.csv", "--key", "id")
+
+SETTINGS = RunConfiguration("a" * 64, "cpython 3.14.0", "9.0.0", "b" * 64, "1")
+ONE_PASSES = SuiteRun(
+    (ObservedTest("c" * 64, Outcome.PASSED, SourceLocation("tests/test_a.py", 3)),), SETTINGS, None
+)
 
 
 @contextmanager
@@ -44,17 +64,9 @@ def shop() -> Iterator[Sandbox]:
         yield box
 
 
-def call(project: Path, *arguments: str) -> tuple[int, str, str]:
-    """Run a command in this process, which is faster for long lists of cases."""
-    output, errors = io.StringIO(), io.StringIO()
-    with chdir(project), redirect_stdout(output), redirect_stderr(errors):
-        code = cli.main(arguments)
-    return code, output.getvalue(), errors.getvalue()
-
-
-def snapshot(box: Sandbox) -> dict[str, bytes]:
-    """Read everything below the state directory."""
-    return {str(path): path.read_bytes() for path in box.home.rglob("*") if path.is_file()}
+def fake_session(run: SuiteRun = ONE_PASSES) -> AbstractContextManager[mock.Mock]:
+    """Replace every test session of this process by one result."""
+    return mock.patch.object(pytest_session, "run_suite", return_value=run)
 
 
 class CommandTestCase(unittest.TestCase):
@@ -87,7 +99,7 @@ class EverydayUseTests(CommandTestCase):
                 says="  Saved    1 file  |  2 rows\n"
                 "  Scope    config/pricing.json  |  data/orders.csv\n",
             )
-            saved = snapshot(box)
+            saved = box.snapshot()
 
             self.assert_run(box.project, "after", code=0, says="STABLE")
             # Two harmless edits together: another order of the rows and one more column.
@@ -102,7 +114,7 @@ class EverydayUseTests(CommandTestCase):
 
             orders.write_bytes(ORDERS)
             self.assert_run(box.project, "after", code=0, says="STABLE")
-            self.assertEqual(snapshot(box), saved, "a comparison never changes the baseline")
+            self.assertEqual(box.snapshot(), saved, "a comparison never changes the baseline")
 
             self.assert_run(box.project, "forget", code=0, says="  Forgot   the baseline")
             self.assertEqual(box.files(), {"diditdrift"})
@@ -112,7 +124,7 @@ class EverydayUseTests(CommandTestCase):
     def test_a_second_baseline_is_refused(self) -> None:
         with shop() as box:
             self.assert_run(box.project, "before", "--keep", "config/pricing.json", code=0)
-            saved = snapshot(box)
+            saved = box.snapshot()
             (box.project / "config/pricing.json").write_bytes(b"tax: 6\n")
 
             self.assert_run(
@@ -122,7 +134,7 @@ class EverydayUseTests(CommandTestCase):
                 code=2,
                 says="NOT SAVED  this directory already has a baseline",
             )
-            self.assertEqual(snapshot(box), saved)
+            self.assertEqual(box.snapshot(), saved)
             with mock.patch.object(cli, "capture_baseline") as capture:
                 self.assertEqual(call(box.project, "before", *SELECT_BOTH)[0], 2)
                 capture.assert_not_called()  # Nothing is read for a baseline that nobody gets.
@@ -215,6 +227,112 @@ class EverydayUseTests(CommandTestCase):
                     self.assertTrue(result.stdout.startswith(f"usage: {command} "), result.stdout)
                     self.assertTrue(result.stdout.isascii() and "\x1b" not in result.stdout)
             self.assertFalse(box.home.exists(), "asking for help creates nothing")
+
+
+class ConsentTests(CommandTestCase):
+    """Only --pytest on both commands runs the tests of a project."""
+
+    def test_a_mismatch_stops_before_any_test_runs(self) -> None:
+        cases = (
+            (("--pytest",), (), "the baseline includes tests", "pytest_required"),
+            (SELECT_BOTH, ("--pytest",), "the baseline has no tests", "pytest_not_in_baseline"),
+        )
+        for scope, flags, message, reason in cases:
+            with self.subTest(reason), shop() as box:
+                with fake_session():
+                    self.assertEqual(call(box.project, "before", *scope)[0], 0)
+                saved = box.snapshot()
+                with fake_session() as session:
+                    code, page, errors = call(box.project, "after", *flags)
+                    self.assertEqual((code, errors), (2, ""))
+                    self.assertIn(f"  UNKNOWN    {message}\n", page)
+                    code, text, errors = call(box.project, "after", "--json", *flags)
+                    self.assertEqual((code, errors), (2, ""))
+                    self.assertEqual(
+                        json.loads(text)["gaps"], [{"check": None, "side": None, "reason": reason}]
+                    )
+                    session.assert_not_called()
+                self.assertEqual(box.snapshot(), saved)
+                # The next step in the message is the right one.
+                with fake_session():
+                    command = re.search(r"diditdrift after( --pytest)?", page)[0].split()[1:]
+                    self.assertEqual(call(box.project, *command)[0], 0)
+
+    def test_tests_are_not_run_for_a_baseline_that_cannot_be_saved(self) -> None:
+        with shop() as box, fake_session() as session:
+            code, _, errors = call(box.project, "before", "--pytest", "--keep", "canary.json")
+            self.assertEqual(code, 2)
+            self.assertIn("NOT SAVED  no such file  |  canary.json", errors)
+            self.assertIn("rerun diditdrift before --pytest.", " ".join(errors.split()))
+            session.assert_not_called()
+            self.assertEqual(call(box.project, "before", *SELECT_BOTH)[0], 0)
+            code, _, errors = call(box.project, "before", "--pytest")
+            self.assertEqual(code, 2)
+            self.assertIn("NOT SAVED  this directory already has a baseline", errors)
+            session.assert_not_called()
+
+    def test_an_unusable_session_saves_nothing(self) -> None:
+        for reason in (GapReason.COLLECTION_ERROR, GapReason.TIMED_OUT, None):
+            stopped = SuiteRun((), SETTINGS, reason)
+            with self.subTest(reason), shop() as box, fake_session(stopped):
+                code, output, errors = call(box.project, "before", "--pytest", *SELECT_BOTH)
+                self.assertEqual((code, output), (2, ""))
+                self.assertRegex(errors, r"^  NOT SAVED  [^|]+\n  Next ")
+                self.assertEqual(box.files(), {"diditdrift"})
+
+    def test_an_input_that_changes_during_the_tests_is_unknown(self) -> None:
+        def write_prices(project: Project, _: bytes) -> SuiteRun:
+            Path(project.path, "config/pricing.json").write_bytes(os.urandom(8))
+            return ONE_PASSES
+
+        path = "config/pricing.json"
+        with shop() as box:
+            with mock.patch.object(pytest_session, "run_suite", write_prices):
+                code, _, errors = call(box.project, "before", "--pytest", *SELECT_BOTH)
+                self.assertEqual(code, 2)
+                self.assertIn(f"NOT SAVED  changed while the tests ran  |  {path}\n", errors)
+                self.assertNotIn("orders.csv", errors, "only the changed input is named")
+            (box.project / path).write_bytes(PRICES)
+            with fake_session():
+                self.assertEqual(call(box.project, "before", "--pytest", *SELECT_BOTH)[0], 0)
+            with mock.patch.object(pytest_session, "run_suite", write_prices):
+                code, page, _ = call(box.project, "after", "--pytest")
+                self.assertEqual(code, 2)
+                self.assertIn(f"UNKNOWN    changed while the tests ran  |  {path}\n", page)
+                self.assertIn("1 passed  ->  1 passed", page)
+                self.assertIn("original records unchanged", page)
+            # An edit before the tests is a finding, not a doubt about the run.
+            with fake_session():
+                code, page, _ = call(box.project, "after", "--pytest")
+                self.assertEqual(code, 1)
+                self.assertIn(f"BROKEN     content changed  |  {path}\n", page)
+
+    def test_only_a_session_loads_what_can_start_programs(self) -> None:
+        with shop() as box:
+            for arguments, code in (
+                (("before", *SELECT_BOTH), 0),
+                (("after",), 0),
+                (("after", "--pytest"), 2),
+                (("forget",), 0),
+                (("--help",), 0),
+            ):
+                with self.subTest(arguments):
+                    result = run_code(LIST_PROGRAM_STARTERS, box.project, *arguments)
+                    self.assertEqual((result.returncode, result.stderr), (code, "[]\n"))
+            result = run_code(LIST_PROGRAM_STARTERS, box.project, "before", "--pytest")
+            self.assertTrue(result.stderr.endswith("['diditdrift.pytest_session', 'subprocess']\n"))
+
+
+# Runs the command line and lists the modules that can start a program.
+LIST_PROGRAM_STARTERS = """
+import sys
+from diditdrift.cli import main
+try:
+    sys.exit(main())
+finally:
+    names = {"diditdrift.pytest_session", "multiprocessing", "subprocess"}
+    print(sorted(names & sys.modules.keys()), file=sys.stderr)
+"""
 
 
 class FailureTests(CommandTestCase):
@@ -337,14 +455,14 @@ class FailureTests(CommandTestCase):
     def test_another_command_at_the_same_time_is_refused(self) -> None:
         with shop() as box:
             self.assert_run(box.project, "before", *SELECT_BOTH, code=0)
-            saved = snapshot(box)
+            saved = box.snapshot()
             with open_project(str(box.project)) as project, open_state(project):
                 for command in (("before", *SELECT_BOTH), ("after",), ("forget",)):
                     with self.subTest(command):
                         self.assert_run(
                             box.project, *command, code=2, says="another command is using"
                         )
-            self.assertEqual(snapshot(box), saved)
+            self.assertEqual(box.snapshot(), saved)
 
     def test_a_deleted_working_directory_is_not_a_clean_result(self) -> None:
         with shop() as box:
@@ -360,7 +478,7 @@ class FailureTests(CommandTestCase):
 
         with shop() as box:
             call(box.project, "before", *SELECT_BOTH)
-            saved = snapshot(box)
+            saved = box.snapshot()
             with mock.patch.object(cli, "compare_with_baseline", fail):
                 code, page, errors = call(box.project, "after")
                 self.assertEqual(code, 2)
@@ -381,7 +499,7 @@ class FailureTests(CommandTestCase):
     def test_an_interrupt_is_not_a_verdict(self) -> None:
         with shop() as box:
             call(box.project, "before", *SELECT_BOTH)
-            saved = snapshot(box)
+            saved = box.snapshot()
             for arguments, patch in (
                 (("after",), "compare_with_baseline"),
                 (("after", "--json"), "compare_with_baseline"),
@@ -401,7 +519,7 @@ class FailureTests(CommandTestCase):
                     output, errors = child.communicate(timeout=10)
                     self.assertEqual((child.returncode, errors), (2, ""))
                     self.assertIn("interrupted" if "--json" in arguments else "stopped", output)
-            self.assertEqual(snapshot(box), saved)
+            self.assertEqual(box.snapshot(), saved)
 
 
 # Both run the command line like __main__.py does, after preparing something.
@@ -480,6 +598,26 @@ class OutputTests(CommandTestCase):
                     self.assertEqual("\x1b[" in text, has_color)
                     self.assertEqual("\u2192" in text, unicode)
                     self.assertTrue(unicode or text.isascii())
+
+    def test_only_a_terminal_hears_that_the_tests_are_running(self) -> None:
+        # With or without pytest, there is no test to run here.
+        with shop() as box:
+            note = "  Running the tests ..."
+            cases = (({}, True), ({"NO_COLOR": "1"}, True), ({"TERM": ""}, False))
+            for environment, shown in cases:
+                with self.subTest(environment):
+                    code, text = self.run_on_terminal(
+                        box.project, "before", "--pytest", **environment
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertEqual(text.startswith(f"{note}\r\x1b[K  "), shown, repr(text))
+                    self.assertIn("NOT SAVED", text)
+                    self.assertEqual(note in text, shown)
+            result = run(box.project, "before", "--pytest")
+            self.assertNotIn(note, result.stderr + result.stdout)
+            code, text = self.run_on_terminal(box.project, "before", *SELECT_BOTH)
+            self.assertEqual(code, 0)
+            self.assertNotIn(note, text, "nothing runs without --pytest")
 
     def test_the_page_follows_the_width_of_the_terminal(self) -> None:
         with shop() as box:
@@ -560,7 +698,7 @@ class PrivacyTests(CommandTestCase):
             (project / "file").write_bytes(b"canary-content")
             select = ("--keep", "file", "--csv", "table.csv", "--key", "canary-id")
             outputs = [self.assert_run(project, "before", *select, code=0)]
-            state = b"".join(snapshot(box).values())
+            state = b"".join(box.snapshot().values())
             self.assertNotIn(b"canary", state)
             self.assertNotIn("canary", " ".join(box.files()))
 

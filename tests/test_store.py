@@ -18,12 +18,23 @@ import unittest
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 from unittest import mock
 
 from diditdrift import store
 from diditdrift.capture import capture_file, capture_table
-from diditdrift.comparator import STATE_REASONS, FileSnapshot, GapReason, TableSnapshot
+from diditdrift.comparator import (
+    STATE_REASONS,
+    FileSnapshot,
+    GapReason,
+    ObservedTest,
+    Outcome,
+    RunConfiguration,
+    SourceLocation,
+    SuiteRun,
+    TableSnapshot,
+)
 from diditdrift.files import DirectoryIdentity, open_project
 from diditdrift.store import Baseline, SavedInput, StateError, open_state
 from support import REPOSITORY, Sandbox, sandbox
@@ -41,6 +52,17 @@ BASELINE = Baseline(
     ),
 )
 OTHER_BASELINE = Baseline(OTHER_SECRET, (SavedInput("a", capture_file(b"a", OTHER_SECRET)),))
+
+# A run of two parameter cases, with fingerprints in place of its test IDs and settings.
+SUITE = SuiteRun(
+    (
+        ObservedTest("a" * 64, Outcome.PASSED, SourceLocation("tests/test_a.py", 3)),
+        ObservedTest("b" * 64, Outcome.FAILED, SourceLocation("tests/test_a.py", 3)),
+    ),
+    RunConfiguration("c" * 64, "cpython 3.14.0", "9.0.0", "d" * 64, "1"),
+    None,
+)
+WITH_TESTS = replace(BASELINE, suite=SUITE)
 
 PARTIAL = "baseline.partial"
 
@@ -101,9 +123,15 @@ class SavedBaselineTests(StoreTestCase):
     def test_a_baseline_is_read_back_as_it_was_saved(self) -> None:
         header_only = capture_table(b"id\n", "id", SECRET)
         odd_paths = ("caf\u00e9 \n\x1b[31m.csv", os.fsdecode(b"not-\xff-text"), '"', "..a")
+        odd_places = tuple(
+            ObservedTest(f"{number:064}", outcome, SourceLocation(path, number + 1))
+            for number, (path, outcome) in enumerate(product(odd_paths, Outcome))
+        )
         cases = (
             BASELINE,
             OTHER_BASELINE,
+            WITH_TESTS,
+            Baseline(SECRET, (), replace(SUITE, tests=odd_places)),
             Baseline(SECRET, (SavedInput("orders.csv", header_only),)),
             Baseline(
                 SECRET, tuple(SavedInput(path, capture_file(b"", SECRET)) for path in odd_paths)
@@ -518,8 +546,6 @@ class DamagedStateTests(StoreTestCase):
                 decode.assert_not_called()
 
     def test_only_the_exact_format_is_accepted(self) -> None:
-        """Every edit carries a valid checksum, so only the validation can refuse it."""
-
         def change(**values: object) -> Callable[[dict], object]:
             return lambda document: document.update(values)
 
@@ -563,19 +589,12 @@ class DamagedStateTests(StoreTestCase):
             ("a raw key", change_input(2, rows=[["canary", digest]])),
             ("rows of another type", change_input(2, rows=None)),
         )
+        self.assert_every_edit_refused(BASELINE, edits)
+
         with sandbox() as box:
             save(box.project)
             path = box.own() / "baseline"
-            good = path.read_bytes()
-            for name, edit in edits:
-                with self.subTest(name):
-                    document = json.loads(good.split(b"\n", 1)[1])
-                    edit(document)
-                    path.write_bytes(with_checksum(json.dumps(document, separators=(",", ":"))))
-                    with self.assert_refused(GapReason.CORRUPT_BASELINE):
-                        load(box.project)
-
-            text = good.split(b"\n", 1)[1].decode()
+            text = path.read_bytes().split(b"\n", 1)[1].decode()
             texts = (
                 ("spaces", json.dumps(json.loads(text))),
                 ("a repeated field", text.replace("{", '{"secret":"",', 1)),
@@ -592,6 +611,69 @@ class DamagedStateTests(StoreTestCase):
 
             path.write_bytes(with_checksum(text))
             self.assertEqual(load(box.project), BASELINE)
+
+    def test_only_the_exact_format_of_a_run_is_accepted(self) -> None:
+        def change(**values: object) -> Callable[[dict], object]:
+            return lambda document: document["suite"].update(values)
+
+        def configure(**values: object) -> Callable[[dict], object]:
+            return lambda document: document["suite"]["configuration"].update(values)
+
+        def change_test(position: int, value: object) -> Callable[[dict], object]:
+            def edit(document: dict) -> None:
+                document["suite"]["tests"][0][position] = value
+
+            return edit
+
+        test_id, outcome, place, line = range(4)
+        edits: tuple[tuple[str, Callable[[dict], object]], ...] = (
+            ("no word about a run", lambda document: document.pop("suite")),
+            ("a run of another type", lambda document: document.update(suite=[])),
+            ("an added field", change(incomplete_reason=None)),
+            ("a missing field", lambda document: document["suite"].pop("tests")),
+            ("no tests", change(tests=[])),
+            ("tests of another type", change(tests=None)),
+            ("a repeated test", lambda d: d["suite"]["tests"].append(d["suite"]["tests"][0])),
+            ("half a test", change(tests=[["a" * 64, "passed"]])),
+            ("a raw test ID", change_test(test_id, "tests/test_a.py::canary")),
+            ("a test ID in capitals", change_test(test_id, "A" * 64)),
+            ("an unknown outcome", change_test(outcome, "canary")),
+            ("no outcome", change_test(outcome, None)),
+            ("an absolute place", change_test(place, "/etc/hosts")),
+            ("a place out of the project", change_test(place, "../test_a.py")),
+            ("a place that is not plain", change_test(place, "tests//test_a.py")),
+            ("a place of another type", change_test(place, 7)),
+            ("a line before the first", change_test(line, 0)),
+            ("a truth value as a line", change_test(line, True)),
+            ("a fraction as a line", change_test(line, 3.0)),
+            ("text as a line", change_test(line, "3")),
+            ("no settings", change(configuration=None)),
+            ("an added setting", configure(canary="1")),
+            ("a missing setting", lambda d: d["suite"]["configuration"].pop("root")),
+            ("a raw root", configure(root="canary")),
+            ("raw settings", configure(settings_fingerprint="-k canary")),
+            ("a blank version", configure(pytest_version=" ")),
+            ("a version of another type", configure(interpreter_version=3.14)),
+        )
+        self.assert_every_edit_refused(WITH_TESTS, edits)
+
+    def assert_every_edit_refused(
+        self, baseline: Baseline, edits: tuple[tuple[str, Callable[[dict], object]], ...]
+    ) -> None:
+        """Give every edit a valid checksum, so that only the validation can refuse it."""
+        with sandbox() as box:
+            save(box.project, baseline)
+            path = box.own() / "baseline"
+            good = path.read_bytes()
+            for name, edit in edits:
+                with self.subTest(name):
+                    document = json.loads(good.split(b"\n", 1)[1])
+                    edit(document)
+                    path.write_bytes(with_checksum(json.dumps(document, separators=(",", ":"))))
+                    with self.assert_refused(GapReason.CORRUPT_BASELINE):
+                        load(box.project)
+            path.write_bytes(good)
+            self.assertEqual(load(box.project), baseline)
 
     def test_a_failed_read_gives_a_reason_without_its_text(self) -> None:
         with sandbox() as box:
@@ -724,6 +806,15 @@ class PrivacyTests(StoreTestCase):
                     self.assertNotIn(private, stored.lower())
                     self.assertNotIn(private, str(path.relative_to(box.home)).encode())
 
+    def test_a_raw_test_id_or_setting_is_never_saved(self) -> None:
+        test = replace(SUITE.tests[0], test_id="tests/test_a.py::canary")
+        settings = replace(SUITE.configuration, settings_fingerprint="-k canary")
+        for suite in (replace(SUITE, tests=(test,)), replace(SUITE, configuration=settings)):
+            with self.subTest(suite=suite), sandbox() as box:
+                with self.assert_refused(GapReason.CORRUPT_BASELINE):
+                    save(box.project, Baseline(SECRET, (), suite))
+                self.assertEqual(box.files(), {"diditdrift"})
+
     def test_a_baseline_does_not_show_its_secret(self) -> None:
         for text in (repr(BASELINE), str(BASELINE)):
             self.assertNotIn("synthetic comparison secret", text)
@@ -748,6 +839,22 @@ class PrivacyTests(StoreTestCase):
             self.assertNotIn(CANARY, str(raised.exception))
         # One path can hold both kinds of check.
         Baseline(SECRET, (SavedInput("a", file), SavedInput("a", table)))
+
+        test = SUITE.tests[0]
+        suites = {
+            "a run that stopped": replace(SUITE, incomplete_reason=GapReason.INTERRUPTED),
+            "a run without tests": replace(SUITE, tests=()),
+            "a repeated test": replace(SUITE, tests=(test, test)),
+        }
+        for path, line in (("../canary", 1), ("/canary", 1), ("a", 0), ("a", True), ("a", "1")):
+            moved = replace(test, location=SourceLocation(path, line))
+            suites[f"a test at {path}:{line!r}"] = replace(SUITE, tests=(moved,))
+        for name, suite in suites.items():
+            with self.subTest(name), self.assertRaises(ValueError) as raised:
+                Baseline(SECRET, (SavedInput("a", file),), suite)
+            self.assertNotIn(CANARY, str(raised.exception))
+        # The tests alone are enough.
+        Baseline(SECRET, (), SUITE)
 
     def test_an_error_only_states_reasons_of_the_store(self) -> None:
         for reason in GapReason:

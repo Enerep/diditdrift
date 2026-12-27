@@ -19,9 +19,11 @@ from diditdrift.comparator import (
     FileSnapshot,
     Finding,
     GapReason,
+    ObservedTest,
     Outcome,
     Report,
     Severity,
+    SourceLocation,
     SuiteRun,
     TableFinding,
     TableSnapshot,
@@ -50,13 +52,42 @@ _COLORS = {
 _REDUCE = "Bring {path} below the limit, then rerun {command}."
 _START_OVER = "Run diditdrift forget, then capture a new baseline."
 
-# What each reason means and what to do about it.
+# What each reason means and what to do about it. The two limits of a test session are written out,
+# because their module can start programs and is only loaded for that.
 _REASONS = {
     GapReason.COLLECTION_ERROR: (
         "test collection stopped",
         "Resolve the collection error and rerun {command}.",
     ),
     GapReason.INTERRUPTED: ("stopped before the end", "Let it finish: rerun {command}."),
+    GapReason.TIMED_OUT: (
+        "the tests ran for more than 30 minutes",
+        "Look for a test that hangs, then rerun {command}.",
+    ),
+    GapReason.PYTEST_UNAVAILABLE: (
+        "no pytest next to diditdrift",
+        "Install diditdrift where your tests run, then rerun {command}.",
+    ),
+    GapReason.PYTEST_ERROR: (
+        "pytest itself failed",
+        "Run python -m pytest here to see why, then rerun {command}.",
+    ),
+    GapReason.FILTERED_RUN: (
+        "some tests were left out",
+        "Select all tests, without -k, -m or --lf, then rerun {command}.",
+    ),
+    GapReason.UNSUPPORTED_RUN: (
+        "tests ran in parallel or more than once",
+        "Turn that off in the pytest settings, then rerun {command}.",
+    ),
+    GapReason.CONFLICTING_RESULTS: (
+        "the results of pytest contradict each other",
+        "Run python -m pytest here and compare its summary, then rerun {command}.",
+    ),
+    GapReason.TOO_MANY_TESTS: (
+        "more than 250,000 tests",
+        "Run it in a subdirectory with fewer tests.",
+    ),
     GapReason.MISSING_INPUT: ("no such file", "Check the path {path}, then rerun {command}."),
     GapReason.UNREADABLE_INPUT: (
         "could not be read",
@@ -69,6 +100,10 @@ _REASONS = {
     GapReason.CHANGED_DURING_READ: (
         "changed while it was read",
         "Wait until nothing writes to {path}, then rerun {command}.",
+    ),
+    GapReason.CHANGED_DURING_TESTS: (
+        "changed while the tests ran",
+        "Keep the tests from writing to {path}, then rerun {command}.",
     ),
     GapReason.FILE_TOO_LARGE: (f"more than {MAX_TABLE_BYTES // 2**20} MiB", _REDUCE),
     GapReason.UNVERIFIED_START: ("not read from its first byte", "Rerun {command}."),
@@ -152,6 +187,14 @@ _REASONS = {
         "Check its permissions and the free space, then rerun {command}.",
     ),
     GapReason.INVALID_USAGE: ("invalid command", "See diditdrift --help."),
+    GapReason.PYTEST_REQUIRED: (
+        "the baseline includes tests",
+        "Allow them to run with diditdrift after --pytest.",
+    ),
+    GapReason.PYTEST_NOT_IN_BASELINE: (
+        "the baseline has no tests",
+        "Rerun diditdrift after without --pytest.",
+    ),
     GapReason.UNAVAILABLE_DIRECTORY: (
         "the working directory could not be opened",
         "Change to a directory that exists and that you can read.",
@@ -216,14 +259,21 @@ def render_comparison(comparison: Comparison, style: Style) -> str:
 
 def render_saved(baseline: Baseline, style: Style) -> str:
     """Confirm what a baseline holds and what to do next."""
+    tests = () if baseline.suite is None else baseline.suite.tests
     files = [saved for saved in baseline.inputs if isinstance(saved.snapshot, FileSnapshot)]
     tables = [saved.snapshot for saved in baseline.inputs if saved not in files]
-    counts = [_count(len(files), "file")] if files else []
+    counts = _count_tests(tests)
+    counts += [_count(len(files), "file")] if files else []
     counts += [_count(len(table.rows), "row") for table in tables]
+    failing = [_name_place(test.location) for test in tests if test.outcome is Outcome.FAILED]
+    scope = _list_briefly([saved.path for saved in baseline.inputs])
+    command = "diditdrift after --pytest" if tests else "diditdrift after"
     page = _Page(style, column=11)
     page.add("Saved", [tuple(counts)])
-    page.add("Scope", [_list_briefly([saved.path for saved in baseline.inputs])])
-    page.add("Next", [("Make the edit, then run diditdrift after.",)])
+    if failing:
+        page.add("Failing", [_list_briefly(failing)])
+    page.add("Scope", [("all tests", *scope) if tests else scope])
+    page.add("Next", [(f"Make the edit, then run {command}.",)])
     return page.text()
 
 
@@ -380,6 +430,16 @@ def _total_tests(run: SuiteRun) -> str:
     return ", ".join(counts) or "no tests"
 
 
+def _count_tests(tests: Iterable[ObservedTest]) -> list[str]:
+    """Count the outcomes of a new baseline, such as "24 passing tests" and "1 failing"."""
+    outcomes = Counter(test.outcome for test in tests)
+    found = [(outcomes[outcome], _ADJECTIVES[outcome]) for outcome in Outcome if outcomes[outcome]]
+    return [
+        f"{number:,} {adjective}" if position else _count(number, f"{adjective} test")
+        for position, (number, adjective) in enumerate(found)
+    ]
+
+
 def _total_rows(table: TableSnapshot | GapReason) -> str:
     return _count(len(table.rows), "row") if isinstance(table, TableSnapshot) else "no file"
 
@@ -416,8 +476,12 @@ def _describe_transition(before: Outcome | None, after: Outcome | None, number: 
 
 
 def _describe_place(test: Finding) -> str:
-    place = f"{test.location.path}:{test.location.line}"
+    place = _name_place(test.location)
     return f"previously {place}" if test.after is None else place
+
+
+def _name_place(location: SourceLocation) -> str:
+    return f"{location.path}:{location.line}"
 
 
 def _describe_files(
@@ -473,11 +537,11 @@ def _choose_next_step(comparison: Comparison) -> str:
             return f"Check {subject}, then accept the edit and run diditdrift forget."
         case Finding(after=Outcome.FAILED, location=place):
             advice = "One failed run may be flaky."
-            return f"Inspect {place.path}:{place.line} and rerun {command}. {advice}"
+            return f"Inspect {_name_place(place)} and rerun {command}. {advice}"
         case Finding(after=None, location=place):
-            return f"Check whether {place.path}:{place.line} was renamed or removed."
+            return f"Check whether {_name_place(place)} was renamed or removed."
         case Finding(after=after, location=place):
-            return f"Check why {place.path}:{place.line} is now {after.value}."
+            return f"Check why {_name_place(place)} is now {after.value}."
         case FileFinding(check=check, change=FileChange.CHANGED):
             return f"Review or restore {paths[check]}, then rerun {command}."
         case FileFinding(check=check) | TableFinding(check=check, after_rows=None):

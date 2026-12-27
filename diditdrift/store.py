@@ -16,7 +16,7 @@ import stat
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from functools import wraps
 from typing import ParamSpec, TypeVar
 
@@ -25,8 +25,14 @@ from diditdrift.comparator import (
     STATE_REASONS,
     FileSnapshot,
     GapReason,
+    ObservedTest,
+    Outcome,
     RowSnapshot,
+    RunConfiguration,
+    SourceLocation,
+    SuiteRun,
     TableSnapshot,
+    find_unusable_reason,
 )
 from diditdrift.files import DirectoryIdentity, Project, normalize_path
 
@@ -72,10 +78,16 @@ class Baseline:
 
     secret: bytes = field(repr=False)
     inputs: tuple[SavedInput, ...]
+    suite: SuiteRun | None = None  # None if the tests are not part of the scope.
 
     def __post_init__(self) -> None:
-        if not self.inputs:
-            raise ValueError("a baseline needs at least one check")
+        if self.suite is None:
+            if not self.inputs:
+                raise ValueError("a baseline needs at least one check")
+        elif find_unusable_reason(self.suite) is not None:
+            raise ValueError("a saved run must be complete")
+        elif not all(_is_below_project(test.location) for test in self.suite.tests):
+            raise ValueError("a saved test must have a place below the project")
         secret_id = identify_secret(self.secret)
         for saved in self.inputs:
             if normalize_path(saved.path) != saved.path:
@@ -84,6 +96,11 @@ class Baseline:
                 raise ValueError("a snapshot must belong to the secret of its baseline")
         if len({(saved.path, type(saved.snapshot)) for saved in self.inputs}) != len(self.inputs):
             raise ValueError("a check must not be repeated")
+
+
+def _is_below_project(place: SourceLocation) -> bool:
+    is_line = type(place.line) is int and place.line >= 1
+    return is_line and normalize_path(place.path) == place.path
 
 
 def _reduced_to_reason(
@@ -295,6 +312,7 @@ def _encode(baseline: Baseline, identity: DirectoryIdentity) -> bytes:
         "directory": [identity.number, identity.created],
         "secret": baseline.secret.hex(),
         "inputs": [_encode_input(saved) for saved in baseline.inputs],
+        "suite": _encode_suite(baseline.suite),
     }
     body = json.dumps(document, separators=(",", ":")).encode("ascii")
     return b" ".join((_FORMAT, _VERSION, _checksum(body))) + b"\n" + body
@@ -309,6 +327,18 @@ def _encode_input(saved: SavedInput) -> dict[str, object]:
         "columns": saved.snapshot.columns,
         "key_column": saved.snapshot.key_column,
         "rows": [(row.key, row.values) for row in saved.snapshot.rows],
+    }
+
+
+def _encode_suite(suite: SuiteRun | None) -> dict[str, object] | None:
+    if suite is None:
+        return None
+    return {
+        "configuration": asdict(suite.configuration),
+        "tests": [
+            (test.test_id, test.outcome.value, test.location.path, test.location.line)
+            for test in suite.tests
+        ],
     }
 
 
@@ -332,7 +362,7 @@ def _decode(data: bytes) -> tuple[Baseline, DirectoryIdentity]:
         secret = bytes.fromhex(document["secret"])
         secret_id = identify_secret(secret)
         inputs = tuple(_decode_input(entry, secret_id) for entry in document["inputs"])
-        baseline = Baseline(secret, inputs)
+        baseline = Baseline(secret, inputs, _decode_suite(document["suite"]))
         # Anything left out, added, repeated or of another type makes a difference here.
         faithful = _encode(baseline, identity) == data
     except (AttributeError, LookupError, RecursionError, TypeError, ValueError):
@@ -352,6 +382,19 @@ def _decode_input(entry: dict[str, object], secret_id: str) -> SavedInput:
         rows=tuple(RowSnapshot(_digest(key), _digest(values)) for key, values in entry["rows"]),
     )
     return SavedInput(entry["path"], table)
+
+
+def _decode_suite(entry: dict[str, object] | None) -> SuiteRun | None:
+    if entry is None:
+        return None
+    configuration = RunConfiguration(**entry["configuration"])
+    _digest(configuration.root)
+    _digest(configuration.settings_fingerprint)
+    tests = tuple(
+        ObservedTest(_digest(test_id), Outcome(outcome), SourceLocation(path, line))
+        for test_id, outcome, path, line in entry["tests"]
+    )
+    return SuiteRun(tests, configuration, None)
 
 
 def _digest(value: str) -> str:

@@ -30,7 +30,7 @@ Use **Python 3.11+** for the first macOS and Linux version. The standard library
 
 Give each project a private directory in the user's local application state, outside the project. Derive its opaque name from the canonical working directory. Bind the baseline to that directory's filesystem identity so a replacement checkout at the same path cannot silently inherit it. Run `forget` before moving the project, then capture a fresh baseline.
 
-Save a versioned manifest containing the selected checks, relative paths, compatibility metadata and normalized observations. Create a fresh random comparison key for each baseline. Use [standard HMAC-SHA-256](https://docs.python.org/3/library/hmac.html) for fingerprints with separate labels for file bytes, headers, row keys, rows and test IDs. Encode variable-length fields unambiguously. Keep the key in private local state and out of reports and test processes. This minimizes retained content. Anyone who can read both the key and manifest can check guesses about values.
+Save a versioned manifest containing the selected checks, relative paths, compatibility metadata and normalized observations. Create a fresh random comparison key for each baseline. Use [standard HMAC-SHA-256](https://docs.python.org/3/library/hmac.html) for fingerprints with separate labels for file bytes, headers, row keys, rows, test IDs and pytest settings. Encode variable-length fields unambiguously. Keep the key in private local state and out of reports and test processes. This minimizes retained content. Anyone who can read both the key and manifest can check guesses about values.
 
 Use owner-only permissions, an exclusive per-project lock and atomic publication of a validated baseline. Refuse symlinks in state paths. Reject corrupt, oversized, partial or unknown-version state. An interrupted capture must leave no usable partial baseline. A failed comparison leaves the original intact. See [security boundaries](../SECURITY.md).
 
@@ -71,6 +71,16 @@ Run a fixed adapter in a fresh subprocess only with explicit `--pytest`. Use an 
 - Normalize each test to ordinary pass, failure/error, skip, expected failure or unexpected pass. A failing teardown overrides a passing call. Treat strict XPASS failures as failures. Reject contradictory, duplicated or missing events. First support serial, full runs without rerun plugins, filters or fail-fast.
 - Require matching root, interpreter and pytest versions, effective pytest settings and adapter version. Fingerprint settings without retaining values. These checks cannot prove identical dependencies or fixtures. Reject collection errors, an empty selection, premature stops or missing final events. Only accept [pytest exits 0 and 1](https://docs.pytest.org/en/stable/reference/exit-codes.html) consistent with the events.
 - Read protected inputs before and after the subprocess. If they change during execution, flag the affected observation as incomplete. Never attribute a write to the agent from timing alone.
+
+These choices fill in the rest.
+
+- **Interpreter.** The Python that runs diditdrift also runs the tests, so install diditdrift in their environment. A session behaves like `python -m pytest` in the working directory. It loads pytest itself before anything from the project, and it has no terminal and no standard input.
+- **Scope.** What the project selects, such as `testpaths` or a path in `addopts`, is its full suite. A further filter (`-k`, `-m`, `--deselect`, `--lf`, `--sw`) or a hook that drops a collected test gives `filtered_run`, even if no test happens to be left out yet. `-x` has no effect. A plugin that skips whole files without collecting them cannot be noticed, so check the number of tests in a new baseline.
+- **Repeats and workers.** Active pytest-xdist workers and anything that could run a failed test again give `unsupported_run`, already for a baseline whose tests all pass. After an edit it would be too late to choose another setup. `PYTEST_ADDOPTS` can turn them off, for instance with `-n0`, `--reruns 0` or `-p no:flaky`. Use the same value for both commands.
+- **Settings.** Every value in pytest's configuration and the variables `PYTEST_ADDOPTS`, `PYTEST_PLUGINS` and `PYTEST_DISABLE_PLUGIN_AUTOLOAD` must match. This also refuses harmless differences, such as one more registered marker.
+- **Outcomes.** The heaviest result of any phase or subtest describes a test, in the order pass, unexpected pass, skip, expected failure, failure. An exit code that contradicts the outcomes, as from a coverage threshold, gives `conflicting_results`.
+- **Limits.** A session may take 30 minutes and have 250,000 tests, and one event may have 64 KiB. Beyond any of them the run is incomplete.
+- **Cleanup.** When a session ends for any reason, every process in its group is killed. If it is still running, it gets an interrupt first and up to 5 seconds for its fixtures. A process that has detached itself can survive.
 
 ## One report, two views
 
