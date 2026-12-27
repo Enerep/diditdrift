@@ -84,6 +84,7 @@ class GapReason(Enum):
     INCOMPATIBLE_CAPTURES = "incompatible_captures"
     # Stated by the store. There is no usable baseline, so none of the checks can be compared.
     MISSING_BASELINE = "missing_baseline"
+    EXISTING_BASELINE = "existing_baseline"
     CORRUPT_BASELINE = "corrupt_baseline"
     UNSUPPORTED_BASELINE = "unsupported_baseline"
     REPLACED_DIRECTORY = "replaced_directory"
@@ -92,6 +93,10 @@ class GapReason(Enum):
     STATE_INSIDE_PROJECT = "state_inside_project"
     BASELINE_TOO_LARGE = "baseline_too_large"
     UNAVAILABLE_STATE = "unavailable_state"
+    # Stated by the command line. The command ended before it could compare anything.
+    INVALID_USAGE = "invalid_usage"
+    UNAVAILABLE_DIRECTORY = "unavailable_directory"
+    INTERNAL_ERROR = "internal_error"
 
 
 # A collector can only state these. Every other reason is worked out from the evidence.
@@ -108,6 +113,7 @@ INPUT_REASONS = frozenset(
 STATE_REASONS = frozenset(
     {
         GapReason.MISSING_BASELINE,
+        GapReason.EXISTING_BASELINE,
         GapReason.CORRUPT_BASELINE,
         GapReason.UNSUPPORTED_BASELINE,
         GapReason.REPLACED_DIRECTORY,
@@ -319,11 +325,11 @@ Evidence = Finding | FileFinding | TableFinding
 
 @dataclass(frozen=True)
 class Gap:
-    """Evidence that is missing, invalid or incomparable for one check."""
+    """Evidence that is missing, invalid or incomparable for one check or for the whole report."""
 
-    check: str
+    check: str | None  # None when there is nothing to compare at all.
     reason: GapReason
-    side: Side | None  # None when the two sides conflict with each other.
+    side: Side | None  # None when it is not about one of the two sides.
 
     def __post_init__(self) -> None:
         if not isinstance(self.reason, GapReason):

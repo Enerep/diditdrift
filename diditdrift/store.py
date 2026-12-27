@@ -160,7 +160,7 @@ class ProjectState:
     def save(self, baseline: Baseline) -> None:
         """Publish a baseline in one step. If this raises, then nothing was saved."""
         if self.has_baseline():
-            raise ValueError("a baseline is never overwritten")
+            raise StateError(GapReason.EXISTING_BASELINE)
         data = _encode(baseline, self._identity)
         if len(data) > MAX_BASELINE_BYTES:
             raise StateError(GapReason.BASELINE_TOO_LARGE)

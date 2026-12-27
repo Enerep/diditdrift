@@ -14,7 +14,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import unittest
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -27,6 +26,7 @@ from diditdrift.capture import capture_file, capture_table
 from diditdrift.comparator import STATE_REASONS, FileSnapshot, GapReason, TableSnapshot
 from diditdrift.files import DirectoryIdentity, open_project
 from diditdrift.store import Baseline, SavedInput, StateError, open_state
+from support import REPOSITORY, Sandbox, sandbox
 
 SECRET = b"synthetic comparison secret 0001"
 OTHER_SECRET = b"synthetic comparison secret 0002"
@@ -44,8 +44,6 @@ OTHER_BASELINE = Baseline(OTHER_SECRET, (SavedInput("a", capture_file(b"a", OTHE
 
 PARTIAL = "baseline.partial"
 
-REPOSITORY = Path(__file__).resolve().parent.parent
-
 # Saves BASELINE for the project in argv[1], after running the code in argv[2].
 SAVE_IN_CHILD = """
 import os, signal, sys, time
@@ -57,35 +55,6 @@ with open_project(sys.argv[1]) as project:
         exec(sys.argv[2])
         state.save(BASELINE)
 """
-
-
-class Sandbox:
-    """Two projects next to an isolated state directory."""
-
-    def __init__(self, top: Path) -> None:
-        self.home = top / "state"
-        self.shared = self.home / "diditdrift"
-        self.project = top / "project"
-        self.other = top / "other"
-        self.project.mkdir()
-        self.other.mkdir()
-
-    def own(self, project: Path | None = None) -> Path:
-        """Give the private directory of a project, wherever the store puts it."""
-        name = hashlib.sha256(os.fsencode(project or self.project)).hexdigest()
-        return self.shared / name
-
-    def files(self) -> set[str]:
-        """List everything below the state directory."""
-        return {str(path.relative_to(self.home)) for path in self.home.rglob("*")}
-
-
-@contextmanager
-def sandbox() -> Iterator[Sandbox]:
-    with tempfile.TemporaryDirectory() as directory:
-        box = Sandbox(Path(directory).resolve())
-        with mock.patch.dict(os.environ, XDG_STATE_HOME=str(box.home)):
-            yield box
 
 
 def save(path: Path, baseline: Baseline = BASELINE) -> None:
@@ -153,7 +122,7 @@ class SavedBaselineTests(StoreTestCase):
         with sandbox() as box:
             save(box.project)
 
-            with self.assertRaises(ValueError):
+            with self.assert_refused(GapReason.EXISTING_BASELINE):
                 save(box.project, OTHER_BASELINE)
 
             self.assertEqual(load(box.project), BASELINE)
@@ -478,7 +447,7 @@ class ConcurrencyTests(StoreTestCase):
                     results.append((child.returncode, errors.strip().splitlines()[-1:]))
 
                 refused = ["diditdrift.store.StateError: baseline_in_use"]
-                too_late = ["ValueError: a baseline is never overwritten"]
+                too_late = ["diditdrift.store.StateError: existing_baseline"]
                 self.assertEqual(results.count((0, [])), 1)
                 for result in results:
                     self.assertIn(result, ((0, []), (1, refused), (1, too_late)))
